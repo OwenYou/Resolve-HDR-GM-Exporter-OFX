@@ -41,7 +41,10 @@ constexpr const char* kParamCaptureSdrBtn = "captureSdrBtn";
 constexpr const char* kParamExportBtn = "exportBtn";
 constexpr const char* kParamAutoExportOnSdr = "autoExportOnSdr";
 constexpr const char* kParamClearCacheBtn = "clearCacheBtn";
-constexpr const char* kParamStatus = "statusText";
+constexpr const char* kParamStatusState = "statusState";
+constexpr const char* kParamStatusFile = "statusFile";
+constexpr const char* kParamStatusHdr = "statusHdr";
+constexpr const char* kParamStatusSdr = "statusSdr";
 
 constexpr const char* kParamOutputFolder = "outputFolder";
 constexpr const char* kParamBrowseFolderBtn = "browseFolderBtn";
@@ -104,6 +107,15 @@ int getChoiceValueAtTime(OFX::ChoiceParam* param, double time) {
         param->getValueAtTime(time, v);
     }
     return v;
+}
+
+void setStringIfChanged(OFX::StringParam* param, const std::string& value) {
+    if (!param) return;
+    std::string current;
+    param->getValue(current);
+    if (current != value) {
+        param->setValue(value);
+    }
 }
 
 std::string sanitizeFilenameComponent(const std::string& raw) {
@@ -271,6 +283,8 @@ public:
 
 private:
     void updateParamVisibilityAndEnabled();
+    bool hasStatusDiff() const;
+    void applyStatusSnapshot();
     void syncStatusUi(const std::string& overrideMsg = {});
     static void postStatusRefreshToMainThread();
     hdrgm::ExportConfig readExportConfig(double time) const;
@@ -291,7 +305,10 @@ private:
     OFX::PushButtonParam* m_ExportBtn = nullptr;
     OFX::BooleanParam* m_AutoExportOnSdr = nullptr;
     OFX::PushButtonParam* m_ClearCacheBtn = nullptr;
-    OFX::StringParam* m_Status = nullptr;
+    OFX::StringParam* m_StatusState = nullptr;
+    OFX::StringParam* m_StatusFile = nullptr;
+    OFX::StringParam* m_StatusHdr = nullptr;
+    OFX::StringParam* m_StatusSdr = nullptr;
 
     OFX::StringParam* m_OutputFolder = nullptr;
     OFX::StringParam* m_FilenamePrefix = nullptr;
@@ -336,7 +353,10 @@ GainMapExporterPlugin::GainMapExporterPlugin(OfxImageEffectHandle handle)
     m_ExportBtn = fetchPushButtonParam(kParamExportBtn);
     m_AutoExportOnSdr = fetchBooleanParam(kParamAutoExportOnSdr);
     m_ClearCacheBtn = fetchPushButtonParam(kParamClearCacheBtn);
-    m_Status = fetchStringParam(kParamStatus);
+    m_StatusState = fetchStringParam(kParamStatusState);
+    m_StatusFile = fetchStringParam(kParamStatusFile);
+    m_StatusHdr = fetchStringParam(kParamStatusHdr);
+    m_StatusSdr = fetchStringParam(kParamStatusSdr);
 
     m_OutputFolder = fetchStringParam(kParamOutputFolder);
     m_FilenamePrefix = fetchStringParam(kParamFilenamePrefix);
@@ -415,28 +435,46 @@ void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
     m_ForceRgbMeta->setEnabled(!monoGainmap);
 }
 
-void GainMapExporterPlugin::refreshStatusFromMainThread() {
-    if (!m_Status) return;
-    try {
-        const std::string expected = hdrgm::FrameCache::instance().formatSlotSummary();
+bool GainMapExporterPlugin::hasStatusDiff() const {
+    const hdrgm::StatusSnapshot snap = hdrgm::FrameCache::instance().getStatusSnapshot();
+    auto differs = [](OFX::StringParam* param, const std::string& expected) {
+        if (!param) return false;
         std::string current;
-        m_Status->getValue(current);
-        if (current != expected) {
-            beginEditBlock("Status");
-            m_Status->setValue(expected);
-            endEditBlock();
+        param->getValue(current);
+        return current != expected;
+    };
+    return differs(m_StatusState, snap.state) ||
+           differs(m_StatusFile, snap.lastFile) ||
+           differs(m_StatusHdr, snap.hdrSlot) ||
+           differs(m_StatusSdr, snap.sdrSlot);
+}
+
+void GainMapExporterPlugin::applyStatusSnapshot() {
+    const hdrgm::StatusSnapshot snap = hdrgm::FrameCache::instance().getStatusSnapshot();
+    setStringIfChanged(m_StatusState, snap.state);
+    setStringIfChanged(m_StatusFile, snap.lastFile);
+    setStringIfChanged(m_StatusHdr, snap.hdrSlot);
+    setStringIfChanged(m_StatusSdr, snap.sdrSlot);
+}
+
+void GainMapExporterPlugin::refreshStatusFromMainThread() {
+    try {
+        if (!hasStatusDiff()) {
+            return;
         }
+        beginEditBlock("Status");
+        applyStatusSnapshot();
+        endEditBlock();
     } catch (...) {
         // Never allow host parameter exceptions to escape the GUI message loop.
     }
 }
 
 void GainMapExporterPlugin::syncStatusUi(const std::string& overrideMsg) {
-    if (!m_Status) return;
     if (!overrideMsg.empty()) {
         hdrgm::FrameCache::instance().setLastStatus(overrideMsg);
     }
-    m_Status->setValue(hdrgm::FrameCache::instance().formatSlotSummary());
+    applyStatusSnapshot();
 }
 
 void GainMapExporterPlugin::postStatusRefreshToMainThread() {
@@ -590,9 +628,9 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
     const bool isProxyRes = (args.renderScale.x < 0.99 || args.renderScale.y < 0.99);
     if (isProxyRes && !req.allowProxyResolution) {
         std::ostringstream oss;
-        oss << "Blocked proxy frame (" << srcW << "x" << srcH << ", scale "
+        oss << "Blocked proxy (" << srcW << "x" << srcH << ", "
             << std::fixed << std::setprecision(2) << args.renderScale.x
-            << "). Set Playback > Timeline Proxy Resolution to Full, or enable Allow Proxy Resolution.";
+            << "x) - use Full Proxy";
         hdrgm::FrameCache::instance().setLastStatus(oss.str());
         postStatusRefreshToMainThread();
         return;
@@ -620,10 +658,10 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
             if (req.autoExportAfterSdr && hdrSlot && hdrSlot->valid()) {
                 if (hdrSlot->width != primaryFrame->width || hdrSlot->height != primaryFrame->height) {
                     hdrgm::FrameCache::instance().setLastStatus(
-                        "Resolution mismatch: HDR (" + std::to_string(hdrSlot->width) + "x" +
-                        std::to_string(hdrSlot->height) + ") != SDR (" +
+                        "Mismatch: HDR " + std::to_string(hdrSlot->width) + "x" +
+                        std::to_string(hdrSlot->height) + " != SDR " +
                         std::to_string(primaryFrame->width) + "x" +
-                        std::to_string(primaryFrame->height) + ")");
+                        std::to_string(primaryFrame->height));
                 } else {
                     runExportSync(hdrSlot, primaryFrame, req.exportCfg, req.outputPath);
                 }
@@ -656,7 +694,10 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
             }
             if (primaryFrame->width != sdrFrame->width || primaryFrame->height != sdrFrame->height) {
                 hdrgm::FrameCache::instance().setLastStatus(
-                    "Resolution mismatch between Source (HDR) and SDR Input.");
+                    "Mismatch: HDR " + std::to_string(primaryFrame->width) + "x" +
+                    std::to_string(primaryFrame->height) + " != SDR " +
+                    std::to_string(sdrFrame->width) + "x" +
+                    std::to_string(sdrFrame->height));
                 postStatusRefreshToMainThread();
                 return;
             }
@@ -685,17 +726,11 @@ void GainMapExporterPlugin::changedParam(
         return;
     }
 
-    if (paramName == kParamStatus) {
-        // Guard Status against accidental edits or Resolve's per-parameter Reset button:
-        // immediately restore the live status from FrameCache (and re-sync on next UI tick).
+    if (paramName == kParamStatusState || paramName == kParamStatusFile ||
+        paramName == kParamStatusHdr || paramName == kParamStatusSdr) {
         if (args.reason == OFX::eChangeUserEdit) {
-            const std::string expected = hdrgm::FrameCache::instance().formatSlotSummary();
-            std::string current;
-            m_Status->getValue(current);
-            if (current != expected) {
-                m_Status->setValue(expected);
-                postStatusRefreshToMainThread();
-            }
+            applyStatusSnapshot();
+            postStatusRefreshToMainThread();
         }
         return;
     }
@@ -733,7 +768,7 @@ void GainMapExporterPlugin::changedParam(
         std::string chosen;
         if (hdrgm::pickFolderDialog(currentFolder, chosen)) {
             m_OutputFolder->setValue(chosen);
-            syncStatusUi("Output folder set to " + chosen);
+            syncStatusUi("Output folder updated");
         }
         return;
     }
@@ -826,18 +861,18 @@ void GainMapExporterPlugin::changedParam(
         auto hdrSlot = hdrgm::FrameCache::instance().getHdr();
         auto sdrSlot = hdrgm::FrameCache::instance().getSdr();
         if (!hdrSlot || !hdrSlot->valid()) {
-            syncStatusUi("Missing HDR capture: switch to HDR view and click Capture HDR first.");
+            syncStatusUi("Missing HDR capture");
             return;
         }
         if (!sdrSlot || !sdrSlot->valid()) {
-            syncStatusUi("Missing SDR capture: switch to SDR view and click Capture SDR first.");
+            syncStatusUi("Missing SDR capture");
             return;
         }
         if (hdrSlot->width != sdrSlot->width || hdrSlot->height != sdrSlot->height) {
             syncStatusUi(
-                "Resolution mismatch: HDR (" + std::to_string(hdrSlot->width) + "x" +
-                std::to_string(hdrSlot->height) + ") != SDR (" +
-                std::to_string(sdrSlot->width) + "x" + std::to_string(sdrSlot->height) + ")");
+                "Mismatch: HDR " + std::to_string(hdrSlot->width) + "x" +
+                std::to_string(hdrSlot->height) + " != SDR " +
+                std::to_string(sdrSlot->width) + "x" + std::to_string(sdrSlot->height));
             return;
         }
 
@@ -948,16 +983,64 @@ void GainMapExporterPluginFactory::describeInContext(
         p->setHint("Free cached HDR and SDR frames from memory.");
         page->addChild(*p);
     }
+    // -------------------------------------------------------------------------
+    // Status Group (4 read-only static labels)
+    // -------------------------------------------------------------------------
+    GroupParamDescriptor* statusGroup = desc.defineGroupParam("statusGroup");
+    statusGroup->setLabels("Status", "Status", "Status");
+    statusGroup->setOpen(true);
+    page->addChild(*statusGroup);
+
     {
-        StringParamDescriptor* p = desc.defineStringParam(kParamStatus);
-        p->setLabels("Status", "Status", "Status");
-        p->setHint("Current capture state, last exported file, and HDR/SDR cache slots.");
-        p->setStringType(eStringTypeMultiLine);
-        p->setDefault("State: Idle\nHDR: Empty\nSDR: Empty");
+        StringParamDescriptor* p = desc.defineStringParam(kParamStatusState);
+        p->setLabels("State", "State", "State");
+        p->setHint("Current capture / export status.");
+        p->setStringType(eStringTypeLabel);
+        p->setDefault("Idle");
         p->setAnimates(false);
         p->setIsPersistant(false);
         p->setCanUndo(false);
         p->setEvaluateOnChange(false);
+        p->setParent(*statusGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamStatusFile);
+        p->setLabels("Last File", "Last File", "Last Exported File");
+        p->setHint("Filename of the most recent GainMap JPEG export.");
+        p->setStringType(eStringTypeLabel);
+        p->setDefault("-");
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*statusGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamStatusHdr);
+        p->setLabels("HDR Slot", "HDR Slot", "Cached HDR Frame Slot");
+        p->setHint("Resolution and frame index of the cached HDR slot.");
+        p->setStringType(eStringTypeLabel);
+        p->setDefault("Empty");
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*statusGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamStatusSdr);
+        p->setLabels("SDR Slot", "SDR Slot", "Cached SDR Frame Slot");
+        p->setHint("Resolution and frame index of the cached SDR slot.");
+        p->setStringType(eStringTypeLabel);
+        p->setDefault("Empty");
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*statusGroup);
         page->addChild(*p);
     }
 

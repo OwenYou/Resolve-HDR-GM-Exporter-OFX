@@ -57,25 +57,39 @@ std::string FrameCache::getLastFile() const {
     return lastFile_;
 }
 
-std::string FrameCache::formatSlotSummary() const {
+StatusSnapshot FrameCache::getStatusSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
-    std::ostringstream oss;
-    oss << "State: " << (lastStatus_.empty() ? "Idle" : lastStatus_) << "\n";
-    if (!lastFile_.empty()) {
-        oss << "File: " << lastFile_ << "\n";
-    }
-    oss << "HDR: ";
+    StatusSnapshot snap;
+    snap.state = lastStatus_.empty() ? "Idle" : lastStatus_;
+    snap.lastFile = lastFile_.empty() ? "-" : lastFile_;
+
     if (hdr_ && hdr_->valid()) {
+        std::ostringstream oss;
         oss << hdr_->width << "x" << hdr_->height << " (f" << static_cast<long long>(hdr_->time) << ")";
+        snap.hdrSlot = oss.str();
     } else {
-        oss << "Empty";
+        snap.hdrSlot = "Empty";
     }
-    oss << "\nSDR: ";
+
     if (sdr_ && sdr_->valid()) {
+        std::ostringstream oss;
         oss << sdr_->width << "x" << sdr_->height << " (f" << static_cast<long long>(sdr_->time) << ")";
+        snap.sdrSlot = oss.str();
     } else {
-        oss << "Empty";
+        snap.sdrSlot = "Empty";
     }
+
+    return snap;
+}
+
+std::string FrameCache::formatSlotSummary() const {
+    const StatusSnapshot snap = getStatusSnapshot();
+    std::ostringstream oss;
+    oss << "State: " << snap.state << "\n";
+    if (snap.lastFile != "-") {
+        oss << "File: " << snap.lastFile << "\n";
+    }
+    oss << "HDR: " << snap.hdrSlot << "\nSDR: " << snap.sdrSlot;
     return oss.str();
 }
 

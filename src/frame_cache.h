@@ -21,6 +21,13 @@ struct CapturedFrame {
     }
 };
 
+struct StatusSnapshot {
+    std::string state;
+    std::string lastFile;
+    std::string hdrSlot;
+    std::string sdrSlot;
+};
+
 // Process-wide thread-safe single-frame cache shared across Timeline/Clip OFX instances
 // so switching Grade Versions or Multi Master views never loses a captured HDR/SDR slot.
 class FrameCache {
@@ -40,6 +47,7 @@ public:
     void setLastFile(const std::string& filename);
     std::string getLastFile() const;
 
+    StatusSnapshot getStatusSnapshot() const;
     std::string formatSlotSummary() const;
 
 private:
