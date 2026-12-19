@@ -1,0 +1,1208 @@
+#include "plugin.h"
+
+#include "color_pipeline.h"
+#include "file_dialog.h"
+#include "frame_cache.h"
+#include "main_thread_dispatch.h"
+#include "uhdr_exporter.h"
+
+#include "ofxsImageEffect.h"
+#include "ofxsMultiThread.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <ctime>
+#include <iomanip>
+#include <memory>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <thread>
+
+namespace {
+
+// Plugin identity
+constexpr const char* kPluginName = "HDR GainMap Exporter";
+constexpr const char* kPluginGrouping = "HDR GainMap";
+constexpr const char* kPluginDescription =
+    "Capture timeline-resolution HDR (+ optional manual SDR) frames and export ISO 21496-1 / Ultra HDR GainMap JPEGs directly from DaVinci Resolve.";
+constexpr const char* kPluginIdentifier = "com.hdrgm.GainMapExporter";
+constexpr int kPluginVersionMajor = 1;
+constexpr int kPluginVersionMinor = 0;
+
+// Optional secondary RGB input clip (exposed in eContextGeneral on Color page)
+constexpr const char* kClipSdrInput = "SDR Input";
+
+// Parameter script names
+constexpr const char* kParamMode = "captureMode";
+constexpr const char* kParamCaptureHdrBtn = "captureHdrBtn";
+constexpr const char* kParamCaptureSdrBtn = "captureSdrBtn";
+constexpr const char* kParamExportBtn = "exportBtn";
+constexpr const char* kParamAutoExportOnSdr = "autoExportOnSdr";
+constexpr const char* kParamClearCacheBtn = "clearCacheBtn";
+constexpr const char* kParamStatus = "statusText";
+
+constexpr const char* kParamOutputFolder = "outputFolder";
+constexpr const char* kParamBrowseFolderBtn = "browseFolderBtn";
+constexpr const char* kParamOpenFolderBtn = "openFolderBtn";
+constexpr const char* kParamFilenamePrefix = "filenamePrefix";
+constexpr const char* kParamAppendTimestamp = "appendTimestamp";
+constexpr const char* kParamAllowProxy = "allowProxyResolution";
+
+constexpr const char* kParamHdrInputSpace = "hdrInputSpace";
+constexpr const char* kParamGamutMapping = "gamutMapping";
+constexpr const char* kParamSdrInputSpace = "sdrInputSpace";
+
+constexpr const char* kParamToneMap = "toneMap";
+constexpr const char* kParamSdrTmWhite = "sdrTmWhite";
+constexpr const char* kParamRcmAdaptation = "rcmAdaptation";
+constexpr const char* kParamBwSdr = "bwSdr";
+
+constexpr const char* kParamQuality = "jpegQuality";
+constexpr const char* kParamPeakNits = "peakNits";
+constexpr const char* kParamGainmapScale = "gainmapScale";
+constexpr const char* kParamGainmapGamma = "gainmapGamma";
+constexpr const char* kParamMonoGainmap = "monoGainmap";
+constexpr const char* kParamForceRgbMeta = "forceRgbMeta";
+
+// Secret counter parameter bumped to invalidate DaVinci Resolve's frame cache on button click
+constexpr const char* kParamTriggerNonce = "triggerNonce";
+
+enum class CaptureMode : int {
+    HdrOnlyAutoSdr = 0,
+    ManualHdrAndSdr = 1,
+};
+
+enum class PendingOp : int {
+    None = 0,
+    CaptureHdr = 1,
+    CaptureSdr = 2,
+    ExportAutoSdr = 3,
+    ExportDualWire = 4,
+};
+
+struct PendingRequest {
+    PendingOp op = PendingOp::None;
+    hdrgm::ExportConfig exportCfg;
+    std::string outputPath;
+    bool autoExportAfterSdr = false;
+    bool allowProxyResolution = false;
+};
+
+int getChoiceValue(OFX::ChoiceParam* param) {
+    int v = 0;
+    if (param) {
+        param->getValue(v);
+    }
+    return v;
+}
+
+int getChoiceValueAtTime(OFX::ChoiceParam* param, double time) {
+    int v = 0;
+    if (param) {
+        param->getValueAtTime(time, v);
+    }
+    return v;
+}
+
+std::string sanitizeFilenameComponent(const std::string& raw) {
+    std::string out;
+    out.reserve(raw.size());
+    for (unsigned char ch : raw) {
+        if (ch < 32 || ch == '<' || ch == '>' || ch == ':' || ch == '"' ||
+            ch == '/' || ch == '\\' || ch == '|' || ch == '?' || ch == '*') {
+            out.push_back('_');
+        } else {
+            out.push_back(static_cast<char>(ch));
+        }
+    }
+    if (out.empty()) {
+        return "GainMap";
+    }
+    return out;
+}
+
+std::string basenameFromPath(const std::string& path) {
+    const size_t pos = path.find_last_of("/\\");
+    return (pos == std::string::npos) ? path : path.substr(pos + 1);
+}
+
+std::string buildOutputFilePath(
+    const std::string& folderRaw,
+    const std::string& prefixRaw,
+    bool appendTimestamp,
+    double frameTime) {
+    std::string folder = folderRaw;
+    while (!folder.empty() && (folder.back() == '/' || folder.back() == '\\')) {
+        folder.pop_back();
+    }
+    if (folder.empty()) {
+        folder = hdrgm::getDefaultOutputFolderUtf8();
+    }
+
+    const std::string prefix = sanitizeFilenameComponent(prefixRaw);
+    std::ostringstream name;
+    name << prefix;
+
+    if (appendTimestamp) {
+        const auto now = std::chrono::system_clock::now();
+        const std::time_t tt = std::chrono::system_clock::to_time_t(now);
+        std::tm localTm{};
+#ifdef _WIN32
+        localtime_s(&localTm, &tt);
+#else
+        localtime_r(&tt, &localTm);
+#endif
+        name << "_" << std::put_time(&localTm, "%Y%m%d_%H%M%S")
+             << "_f" << static_cast<long long>(frameTime);
+    }
+    name << ".uhdr.jpg";
+
+#ifdef _WIN32
+    constexpr char kSep = '\\';
+#else
+    constexpr char kSep = '/';
+#endif
+    return folder + kSep + name.str();
+}
+
+void copyPassthroughImage(
+    const OFX::Image* src,
+    OFX::Image* dst,
+    const OfxRectI& renderWindow) {
+    if (!dst) return;
+    const OfxRectI dstBounds = dst->getBounds();
+    const int y1 = std::max(renderWindow.y1, dstBounds.y1);
+    const int y2 = std::min(renderWindow.y2, dstBounds.y2);
+    const int x1 = std::max(renderWindow.x1, dstBounds.x1);
+    const int x2 = std::min(renderWindow.x2, dstBounds.x2);
+    if (x1 >= x2 || y1 >= y2) return;
+
+    const int width = x2 - x1;
+    const size_t rowFloatBytes = static_cast<size_t>(width) * 4 * sizeof(float);
+
+    if (src) {
+        const OfxRectI srcBounds = src->getBounds();
+        const bool sameSpan =
+            (x1 >= srcBounds.x1 && x2 <= srcBounds.x2 &&
+             y1 >= srcBounds.y1 && y2 <= srcBounds.y2);
+        if (sameSpan) {
+            for (int y = y1; y < y2; ++y) {
+                const void* srcPtr = src->getPixelAddress(x1, y);
+                void* dstPtr = dst->getPixelAddress(x1, y);
+                if (srcPtr && dstPtr) {
+                    std::memcpy(dstPtr, srcPtr, rowFloatBytes);
+                }
+            }
+            return;
+        }
+    }
+
+    for (int y = y1; y < y2; ++y) {
+        float* dstRow = static_cast<float*>(dst->getPixelAddress(x1, y));
+        if (!dstRow) continue;
+        for (int x = x1; x < x2; ++x) {
+            const float* srcPix =
+                src ? static_cast<const float*>(src->getPixelAddress(x, y)) : nullptr;
+            if (srcPix) {
+                dstRow[0] = srcPix[0];
+                dstRow[1] = srcPix[1];
+                dstRow[2] = srcPix[2];
+                dstRow[3] = srcPix[3];
+            } else {
+                dstRow[0] = 0.0f;
+                dstRow[1] = 0.0f;
+                dstRow[2] = 0.0f;
+                dstRow[3] = 0.0f;
+            }
+            dstRow += 4;
+        }
+    }
+}
+
+std::shared_ptr<hdrgm::CapturedFrame> extractTopDownFrame(const OFX::Image* img, double time) {
+    if (!img) return nullptr;
+    const OfxRectI bounds = img->getBounds();
+    const int width = bounds.x2 - bounds.x1;
+    const int height = bounds.y2 - bounds.y1;
+    if (width <= 0 || height <= 0) return nullptr;
+
+    const void* basePtr = img->getPixelAddress(bounds.x1, bounds.y1);
+    if (!basePtr) return nullptr;
+
+    auto frame = std::make_shared<hdrgm::CapturedFrame>();
+    frame->width = width;
+    frame->height = height;
+    frame->time = time;
+    hdrgm::copyOfxRgbaToTopDownRgb(basePtr, img->getRowBytes(), width, height, frame->rgb);
+    return frame;
+}
+
+class GainMapExporterPlugin : public OFX::ImageEffect {
+public:
+    explicit GainMapExporterPlugin(OfxImageEffectHandle handle);
+    ~GainMapExporterPlugin() override;
+
+    void render(const OFX::RenderArguments& args) override;
+    bool isIdentity(
+        const OFX::IsIdentityArguments& args,
+        OFX::Clip*& identityClip,
+        double& identityTime) override;
+    void changedParam(const OFX::InstanceChangedArgs& args, const std::string& paramName) override;
+    void changedClip(const OFX::InstanceChangedArgs& args, const std::string& clipName) override;
+
+private:
+    struct LifeGuard {
+        std::mutex mutex;
+        bool alive = true;
+    };
+
+    void updateParamVisibilityAndEnabled();
+    void syncStatusUi(const std::string& overrideMsg = {});
+    void postStatusRefreshToMainThread();
+    hdrgm::ExportConfig readExportConfig(double time) const;
+    void armRenderRequest(PendingRequest req);
+    void launchAsyncExport(
+        std::shared_ptr<const hdrgm::CapturedFrame> hdrFrame,
+        std::shared_ptr<const hdrgm::CapturedFrame> sdrFrame,
+        const hdrgm::ExportConfig& cfg,
+        const std::string& outputPath);
+    void joinWorker();
+
+    OFX::Clip* m_DstClip = nullptr;
+    OFX::Clip* m_SrcClip = nullptr;
+    OFX::Clip* m_SdrClip = nullptr;  // Only present in eContextGeneral
+
+    OFX::ChoiceParam* m_Mode = nullptr;
+    OFX::PushButtonParam* m_CaptureHdrBtn = nullptr;
+    OFX::PushButtonParam* m_CaptureSdrBtn = nullptr;
+    OFX::PushButtonParam* m_ExportBtn = nullptr;
+    OFX::BooleanParam* m_AutoExportOnSdr = nullptr;
+    OFX::PushButtonParam* m_ClearCacheBtn = nullptr;
+    OFX::StringParam* m_Status = nullptr;
+
+    OFX::StringParam* m_OutputFolder = nullptr;
+    OFX::StringParam* m_FilenamePrefix = nullptr;
+    OFX::BooleanParam* m_AppendTimestamp = nullptr;
+    OFX::BooleanParam* m_AllowProxy = nullptr;
+
+    OFX::ChoiceParam* m_HdrInputSpace = nullptr;
+    OFX::ChoiceParam* m_GamutMapping = nullptr;
+    OFX::ChoiceParam* m_SdrInputSpace = nullptr;
+
+    OFX::ChoiceParam* m_ToneMap = nullptr;
+    OFX::DoubleParam* m_SdrTmWhite = nullptr;
+    OFX::DoubleParam* m_RcmAdaptation = nullptr;
+    OFX::BooleanParam* m_BwSdr = nullptr;
+
+    OFX::IntParam* m_Quality = nullptr;
+    OFX::DoubleParam* m_PeakNits = nullptr;
+    OFX::IntParam* m_GainmapScale = nullptr;
+    OFX::DoubleParam* m_GainmapGamma = nullptr;
+    OFX::BooleanParam* m_MonoGainmap = nullptr;
+    OFX::BooleanParam* m_ForceRgbMeta = nullptr;
+
+    OFX::IntParam* m_TriggerNonce = nullptr;
+
+    std::mutex m_RequestMutex;
+    PendingRequest m_Pending;
+
+    std::mutex m_WorkerMutex;
+    std::thread m_Worker;
+    std::atomic<bool> m_ExportBusy{false};
+    std::shared_ptr<LifeGuard> m_LifeGuard = std::make_shared<LifeGuard>();
+};
+
+GainMapExporterPlugin::GainMapExporterPlugin(OfxImageEffectHandle handle)
+    : OFX::ImageEffect(handle) {
+    m_DstClip = fetchClip(kOfxImageEffectOutputClipName);
+    m_SrcClip = fetchClip(kOfxImageEffectSimpleSourceClipName);
+    if (getContext() == OFX::eContextGeneral) {
+        m_SdrClip = fetchClip(kClipSdrInput);
+    }
+
+    m_Mode = fetchChoiceParam(kParamMode);
+    m_CaptureHdrBtn = fetchPushButtonParam(kParamCaptureHdrBtn);
+    m_CaptureSdrBtn = fetchPushButtonParam(kParamCaptureSdrBtn);
+    m_ExportBtn = fetchPushButtonParam(kParamExportBtn);
+    m_AutoExportOnSdr = fetchBooleanParam(kParamAutoExportOnSdr);
+    m_ClearCacheBtn = fetchPushButtonParam(kParamClearCacheBtn);
+    m_Status = fetchStringParam(kParamStatus);
+
+    m_OutputFolder = fetchStringParam(kParamOutputFolder);
+    m_FilenamePrefix = fetchStringParam(kParamFilenamePrefix);
+    m_AppendTimestamp = fetchBooleanParam(kParamAppendTimestamp);
+    m_AllowProxy = fetchBooleanParam(kParamAllowProxy);
+
+    m_HdrInputSpace = fetchChoiceParam(kParamHdrInputSpace);
+    m_GamutMapping = fetchChoiceParam(kParamGamutMapping);
+    m_SdrInputSpace = fetchChoiceParam(kParamSdrInputSpace);
+
+    m_ToneMap = fetchChoiceParam(kParamToneMap);
+    m_SdrTmWhite = fetchDoubleParam(kParamSdrTmWhite);
+    m_RcmAdaptation = fetchDoubleParam(kParamRcmAdaptation);
+    m_BwSdr = fetchBooleanParam(kParamBwSdr);
+
+    m_Quality = fetchIntParam(kParamQuality);
+    m_PeakNits = fetchDoubleParam(kParamPeakNits);
+    m_GainmapScale = fetchIntParam(kParamGainmapScale);
+    m_GainmapGamma = fetchDoubleParam(kParamGainmapGamma);
+    m_MonoGainmap = fetchBooleanParam(kParamMonoGainmap);
+    m_ForceRgbMeta = fetchBooleanParam(kParamForceRgbMeta);
+
+    m_TriggerNonce = fetchIntParam(kParamTriggerNonce);
+
+    updateParamVisibilityAndEnabled();
+    syncStatusUi();
+}
+
+GainMapExporterPlugin::~GainMapExporterPlugin() {
+    {
+        std::lock_guard<std::mutex> lock(m_LifeGuard->mutex);
+        m_LifeGuard->alive = false;
+    }
+    joinWorker();
+}
+
+void GainMapExporterPlugin::joinWorker() {
+    std::lock_guard<std::mutex> lock(m_WorkerMutex);
+    if (m_Worker.joinable()) {
+        m_Worker.join();
+    }
+}
+
+void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
+    const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
+    const bool isAutoSdr = (mode == CaptureMode::HdrOnlyAutoSdr);
+    const bool isManual = !isAutoSdr;
+    const bool sdrClipConnected = (m_SdrClip && m_SdrClip->isConnected());
+
+    const auto hdrSpace = static_cast<hdrgm::HdrInputSpace>(getChoiceValue(m_HdrInputSpace));
+    const auto toneMap = static_cast<hdrgm::ToneMapAlgorithm>(getChoiceValue(m_ToneMap));
+    const bool monoGainmap = m_MonoGainmap->getValue();
+
+    // Manual capture buttons: useful when Manual mode is active and secondary clip is not wired
+    m_CaptureHdrBtn->setEnabled(isManual);
+    m_CaptureSdrBtn->setEnabled(isManual);
+    m_AutoExportOnSdr->setEnabled(isManual && !sdrClipConnected);
+    m_SdrInputSpace->setEnabled(isManual);
+
+    // Gamut mapping only applies to BT.2020 PQ -> Display P3 PQ
+    m_GamutMapping->setEnabled(hdrSpace == hdrgm::HdrInputSpace::BT2020_PQ);
+
+    // Auto SDR Tone Mapping controls
+    m_ToneMap->setEnabled(isAutoSdr);
+    m_SdrTmWhite->setEnabled(isAutoSdr);
+    m_RcmAdaptation->setEnabled(isAutoSdr && toneMap == hdrgm::ToneMapAlgorithm::RcmDrt);
+    m_BwSdr->setEnabled(isAutoSdr && !monoGainmap);
+
+    // Encoding flags mutual exclusion
+    m_ForceRgbMeta->setEnabled(!monoGainmap);
+}
+
+void GainMapExporterPlugin::syncStatusUi(const std::string& overrideMsg) {
+    if (!m_Status) return;
+    if (!overrideMsg.empty()) {
+        hdrgm::FrameCache::instance().setLastStatus(overrideMsg);
+    }
+    m_Status->setValue(hdrgm::FrameCache::instance().formatSlotSummary());
+}
+
+void GainMapExporterPlugin::postStatusRefreshToMainThread() {
+    auto guard = m_LifeGuard;
+    hdrgm::postToMainThread([this, guard]() {
+        std::lock_guard<std::mutex> lock(guard->mutex);
+        if (!guard->alive || !m_Status) {
+            return;
+        }
+        const std::string expected = hdrgm::FrameCache::instance().formatSlotSummary();
+        std::string current;
+        m_Status->getValue(current);
+        if (current != expected) {
+            m_Status->setValue(expected);
+        }
+    });
+}
+
+hdrgm::ExportConfig GainMapExporterPlugin::readExportConfig(double time) const {
+    hdrgm::ExportConfig cfg;
+    cfg.color.hdrInputSpace = static_cast<hdrgm::HdrInputSpace>(getChoiceValueAtTime(m_HdrInputSpace, time));
+    cfg.color.sdrInputSpace = static_cast<hdrgm::SdrInputSpace>(getChoiceValueAtTime(m_SdrInputSpace, time));
+    cfg.color.gamutMapping = static_cast<hdrgm::GamutMapping>(getChoiceValueAtTime(m_GamutMapping, time));
+    cfg.color.toneMap = static_cast<hdrgm::ToneMapAlgorithm>(getChoiceValueAtTime(m_ToneMap, time));
+    cfg.color.peakNits = static_cast<float>(m_PeakNits->getValueAtTime(time));
+    cfg.color.sdrTmWhiteNits = static_cast<float>(m_SdrTmWhite->getValueAtTime(time));
+    cfg.color.rcmAdaptation = static_cast<float>(m_RcmAdaptation->getValueAtTime(time));
+    cfg.color.bwSdr = m_BwSdr->getValueAtTime(time);
+    cfg.color.monoGainmap = m_MonoGainmap->getValueAtTime(time);
+
+    cfg.quality = m_Quality->getValueAtTime(time);
+    cfg.gainmapScale = m_GainmapScale->getValueAtTime(time);
+    cfg.gainmapGamma = static_cast<float>(m_GainmapGamma->getValueAtTime(time));
+    cfg.forceRgbMetadata = m_ForceRgbMeta->getValueAtTime(time);
+    return cfg;
+}
+
+void GainMapExporterPlugin::armRenderRequest(PendingRequest req) {
+    {
+        std::lock_guard<std::mutex> lock(m_RequestMutex);
+        m_Pending = std::move(req);
+    }
+    // Bump hidden parameter so DaVinci Resolve invalidates its frame cache and invokes isIdentity() -> render().
+    const int nextNonce = (m_TriggerNonce->getValue() + 1) & 0x7FFFFFFF;
+    m_TriggerNonce->setValue(nextNonce);
+}
+
+void GainMapExporterPlugin::launchAsyncExport(
+    std::shared_ptr<const hdrgm::CapturedFrame> hdrFrame,
+    std::shared_ptr<const hdrgm::CapturedFrame> sdrFrame,
+    const hdrgm::ExportConfig& cfg,
+    const std::string& outputPath) {
+    if (m_ExportBusy.exchange(true)) {
+        hdrgm::FrameCache::instance().setLastStatus("Export already running, please wait...");
+        return;
+    }
+
+    joinWorker();
+    const std::string shortName = basenameFromPath(outputPath);
+    hdrgm::FrameCache::instance().setLastFile(shortName);
+    hdrgm::FrameCache::instance().setLastStatus("Encoding...");
+
+    std::lock_guard<std::mutex> lock(m_WorkerMutex);
+    m_Worker = std::thread([this, hdrFrame = std::move(hdrFrame), sdrFrame = std::move(sdrFrame), cfg, outputPath, shortName]() {
+        const float* hdrPtr = hdrFrame ? hdrFrame->rgb.data() : nullptr;
+        const float* sdrPtr = sdrFrame ? sdrFrame->rgb.data() : nullptr;
+        const int w = hdrFrame ? hdrFrame->width : 0;
+        const int h = hdrFrame ? hdrFrame->height : 0;
+
+        const hdrgm::ExportResult res =
+            hdrgm::exportUltraHdrJpegToFile(hdrPtr, sdrPtr, w, h, cfg, outputPath);
+
+        if (res.ok) {
+            std::ostringstream oss;
+            oss << "Saved " << w << "x" << h << " ("
+                << std::fixed << std::setprecision(1) << (static_cast<double>(res.outputBytes) / 1024.0)
+                << " KB, " << std::setprecision(0) << res.elapsedMs << " ms)";
+            hdrgm::FrameCache::instance().setLastFile(shortName);
+            hdrgm::FrameCache::instance().setLastStatus(oss.str());
+        } else {
+            hdrgm::FrameCache::instance().setLastStatus("Error: " + res.errorMessage);
+        }
+        m_ExportBusy.store(false);
+        postStatusRefreshToMainThread();
+    });
+}
+
+bool GainMapExporterPlugin::isIdentity(
+    const OFX::IsIdentityArguments& args,
+    OFX::Clip*& identityClip,
+    double& identityTime) {
+    std::lock_guard<std::mutex> lock(m_RequestMutex);
+    if (m_Pending.op != PendingOp::None) {
+        return false;  // Armed: force Resolve to execute render() for this single frame
+    }
+    identityClip = m_SrcClip;
+    identityTime = args.time;
+    return true;  // Idle: zero GPU<->CPU transfer overhead during normal playback/grading
+}
+
+void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
+    if (m_DstClip->getPixelDepth() != OFX::eBitDepthFloat ||
+        m_DstClip->getPixelComponents() != OFX::ePixelComponentRGBA) {
+        OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
+    }
+
+    std::unique_ptr<OFX::Image> dst(m_DstClip->fetchImage(args.time));
+    std::unique_ptr<OFX::Image> src(m_SrcClip->fetchImage(args.time));
+    if (!dst) {
+        OFX::throwSuiteStatusException(kOfxStatFailed);
+    }
+
+    // Always pass the primary stream through unmodified so the viewer never flickers.
+    copyPassthroughImage(src.get(), dst.get(), args.renderWindow);
+
+    if (!src) {
+        return;
+    }
+
+    // Quick check if a capture/export request is pending before touching bounds/RoD.
+    PendingRequest req;
+    {
+        std::lock_guard<std::mutex> lock(m_RequestMutex);
+        if (m_Pending.op == PendingOp::None) {
+            return;
+        }
+        req = m_Pending;
+    }
+
+    // Guard against DaVinci Resolve's small Color-page node/gallery thumbnail renders:
+    // do NOT consume the pending request when Resolve is only rendering a tiny thumbnail.
+    const OfxRectI srcBounds = src->getBounds();
+    const int srcW = srcBounds.x2 - srcBounds.x1;
+    const int srcH = srcBounds.y2 - srcBounds.y1;
+    const OfxRectD rod = m_SrcClip->getRegionOfDefinition(args.time);
+    const double rodW = rod.x2 - rod.x1;
+    const double rodH = rod.y2 - rod.y1;
+
+    const bool isThumbnail =
+        (args.renderScale.x < 0.24 || args.renderScale.y < 0.24) ||
+        (rodW > 64.0 && srcW < static_cast<int>(rodW * 0.24)) ||
+        (rodH > 64.0 && srcH < static_cast<int>(rodH * 0.24));
+    if (isThumbnail) {
+        return;
+    }
+
+    // Consume pending request now that we have a real viewer/timeline render call.
+    {
+        std::lock_guard<std::mutex> lock(m_RequestMutex);
+        if (m_Pending.op == PendingOp::None) {
+            return;
+        }
+        req = std::move(m_Pending);
+        m_Pending = PendingRequest{};
+    }
+
+    // Guard against accidental Half/Quarter Timeline Proxy Resolution exports.
+    const bool isProxyRes = (args.renderScale.x < 0.99 || args.renderScale.y < 0.99);
+    if (isProxyRes && !req.allowProxyResolution) {
+        std::ostringstream oss;
+        oss << "Blocked proxy frame (" << srcW << "x" << srcH << ", scale "
+            << std::fixed << std::setprecision(2) << args.renderScale.x
+            << "). Set Playback > Timeline Proxy Resolution to Full, or enable Allow Proxy Resolution.";
+        hdrgm::FrameCache::instance().setLastStatus(oss.str());
+        postStatusRefreshToMainThread();
+        return;
+    }
+
+    auto primaryFrame = extractTopDownFrame(src.get(), args.time);
+    if (!primaryFrame || !primaryFrame->valid()) {
+        hdrgm::FrameCache::instance().setLastStatus("Failed to read primary frame buffer.");
+        postStatusRefreshToMainThread();
+        return;
+    }
+
+    switch (req.op) {
+        case PendingOp::CaptureHdr: {
+            hdrgm::FrameCache::instance().setHdr(primaryFrame);
+            std::ostringstream oss;
+            oss << "Captured HDR (" << primaryFrame->width << "x" << primaryFrame->height << ")";
+            hdrgm::FrameCache::instance().setLastStatus(oss.str());
+            postStatusRefreshToMainThread();
+            break;
+        }
+        case PendingOp::CaptureSdr: {
+            hdrgm::FrameCache::instance().setSdr(primaryFrame);
+            auto hdrSlot = hdrgm::FrameCache::instance().getHdr();
+            if (req.autoExportAfterSdr && hdrSlot && hdrSlot->valid()) {
+                if (hdrSlot->width != primaryFrame->width || hdrSlot->height != primaryFrame->height) {
+                    hdrgm::FrameCache::instance().setLastStatus(
+                        "Resolution mismatch: HDR (" + std::to_string(hdrSlot->width) + "x" +
+                        std::to_string(hdrSlot->height) + ") != SDR (" +
+                        std::to_string(primaryFrame->width) + "x" +
+                        std::to_string(primaryFrame->height) + ")");
+                    postStatusRefreshToMainThread();
+                } else {
+                    launchAsyncExport(hdrSlot, primaryFrame, req.exportCfg, req.outputPath);
+                }
+            } else {
+                std::ostringstream oss;
+                oss << "Captured SDR (" << primaryFrame->width << "x" << primaryFrame->height << ")";
+                hdrgm::FrameCache::instance().setLastStatus(oss.str());
+                postStatusRefreshToMainThread();
+            }
+            break;
+        }
+        case PendingOp::ExportAutoSdr: {
+            launchAsyncExport(primaryFrame, nullptr, req.exportCfg, req.outputPath);
+            break;
+        }
+        case PendingOp::ExportDualWire: {
+            if (!m_SdrClip || !m_SdrClip->isConnected()) {
+                hdrgm::FrameCache::instance().setLastStatus("SDR Input clip disconnected.");
+                postStatusRefreshToMainThread();
+                return;
+            }
+            std::unique_ptr<OFX::Image> sdrImg(m_SdrClip->fetchImage(args.time));
+            auto sdrFrame = extractTopDownFrame(sdrImg.get(), args.time);
+            if (!sdrFrame || !sdrFrame->valid()) {
+                hdrgm::FrameCache::instance().setLastStatus("Failed to read SDR Input clip buffer.");
+                postStatusRefreshToMainThread();
+                return;
+            }
+            if (primaryFrame->width != sdrFrame->width || primaryFrame->height != sdrFrame->height) {
+                hdrgm::FrameCache::instance().setLastStatus(
+                    "Resolution mismatch between Source (HDR) and SDR Input.");
+                postStatusRefreshToMainThread();
+                return;
+            }
+            launchAsyncExport(primaryFrame, sdrFrame, req.exportCfg, req.outputPath);
+            break;
+        }
+        case PendingOp::None:
+            break;
+    }
+}
+
+void GainMapExporterPlugin::changedClip(
+    const OFX::InstanceChangedArgs& /*args*/,
+    const std::string& /*clipName*/) {
+    updateParamVisibilityAndEnabled();
+}
+
+void GainMapExporterPlugin::changedParam(
+    const OFX::InstanceChangedArgs& args,
+    const std::string& paramName) {
+    // Always runs on the host's main GUI thread; initialize main-thread UI dispatcher once.
+    hdrgm::ensureMainThreadDispatcher();
+
+    if (paramName == kParamTriggerNonce) {
+        return;
+    }
+
+    if (paramName == kParamStatus) {
+        // Guard Status against accidental edits or Resolve's per-parameter Reset button:
+        // immediately restore the live status from FrameCache (and re-sync on next UI tick).
+        if (args.reason == OFX::eChangeUserEdit) {
+            const std::string expected = hdrgm::FrameCache::instance().formatSlotSummary();
+            std::string current;
+            m_Status->getValue(current);
+            if (current != expected) {
+                m_Status->setValue(expected);
+                postStatusRefreshToMainThread();
+            }
+        }
+        return;
+    }
+
+    if (paramName == kParamMode || paramName == kParamHdrInputSpace || paramName == kParamToneMap) {
+        updateParamVisibilityAndEnabled();
+        syncStatusUi();
+        return;
+    }
+
+    if (paramName == kParamMonoGainmap) {
+        if (m_MonoGainmap->getValue()) {
+            m_BwSdr->setValue(false);
+            m_ForceRgbMeta->setValue(false);
+        }
+        updateParamVisibilityAndEnabled();
+        return;
+    }
+
+    if (paramName == kParamBwSdr) {
+        if (m_BwSdr->getValue()) {
+            m_MonoGainmap->setValue(false);
+            m_ForceRgbMeta->setValue(true);
+        }
+        updateParamVisibilityAndEnabled();
+        return;
+    }
+
+    if (paramName == kParamBrowseFolderBtn) {
+        std::string currentFolder;
+        m_OutputFolder->getValue(currentFolder);
+        if (currentFolder.empty()) {
+            currentFolder = hdrgm::getDefaultOutputFolderUtf8();
+        }
+        std::string chosen;
+        if (hdrgm::pickFolderDialog(currentFolder, chosen)) {
+            m_OutputFolder->setValue(chosen);
+            syncStatusUi("Output folder set to " + chosen);
+        }
+        return;
+    }
+
+    if (paramName == kParamOpenFolderBtn) {
+        std::string folder;
+        m_OutputFolder->getValue(folder);
+        if (folder.empty()) {
+            folder = hdrgm::getDefaultOutputFolderUtf8();
+        }
+        if (!hdrgm::openFolderInExplorer(folder)) {
+            syncStatusUi("Could not open folder: " + folder);
+        } else {
+            syncStatusUi();
+        }
+        return;
+    }
+
+    if (paramName == kParamClearCacheBtn) {
+        hdrgm::FrameCache::instance().clear();
+        syncStatusUi();
+        return;
+    }
+
+    std::string outFolder;
+    std::string prefix;
+    m_OutputFolder->getValue(outFolder);
+    m_FilenamePrefix->getValue(prefix);
+    const bool appendTs = m_AppendTimestamp->getValue();
+    const bool allowProxy = m_AllowProxy->getValue();
+
+    if (paramName == kParamCaptureHdrBtn) {
+        PendingRequest req;
+        req.op = PendingOp::CaptureHdr;
+        req.allowProxyResolution = allowProxy;
+        syncStatusUi("Capturing HDR frame...");
+        armRenderRequest(std::move(req));
+        return;
+    }
+
+    if (paramName == kParamCaptureSdrBtn) {
+        PendingRequest req;
+        req.op = PendingOp::CaptureSdr;
+        req.allowProxyResolution = allowProxy;
+        req.autoExportAfterSdr = m_AutoExportOnSdr->getValue();
+        if (req.autoExportAfterSdr) {
+            req.exportCfg = readExportConfig(args.time);
+            req.outputPath = buildOutputFilePath(outFolder, prefix, appendTs, args.time);
+            hdrgm::FrameCache::instance().setLastFile(basenameFromPath(req.outputPath));
+            syncStatusUi("Capturing SDR & exporting...");
+        } else {
+            syncStatusUi("Capturing SDR frame...");
+        }
+        armRenderRequest(std::move(req));
+        return;
+    }
+
+    if (paramName == kParamExportBtn) {
+        const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
+        const hdrgm::ExportConfig cfg = readExportConfig(args.time);
+        const std::string outputPath = buildOutputFilePath(outFolder, prefix, appendTs, args.time);
+
+        if (mode == CaptureMode::HdrOnlyAutoSdr) {
+            PendingRequest req;
+            req.op = PendingOp::ExportAutoSdr;
+            req.exportCfg = cfg;
+            req.outputPath = outputPath;
+            req.allowProxyResolution = allowProxy;
+            hdrgm::FrameCache::instance().setLastFile(basenameFromPath(outputPath));
+            syncStatusUi("Exporting (Auto SDR)...");
+            armRenderRequest(std::move(req));
+            return;
+        }
+
+        // Manual HDR + SDR mode:
+        // If secondary RGB clip is connected, grab both inputs simultaneously in one render pass.
+        if (m_SdrClip && m_SdrClip->isConnected()) {
+            PendingRequest req;
+            req.op = PendingOp::ExportDualWire;
+            req.exportCfg = cfg;
+            req.outputPath = outputPath;
+            req.allowProxyResolution = allowProxy;
+            hdrgm::FrameCache::instance().setLastFile(basenameFromPath(outputPath));
+            syncStatusUi("Exporting (Dual-Input)...");
+            armRenderRequest(std::move(req));
+            return;
+        }
+
+        // Otherwise export immediately from cached HDR + SDR slots (no render pass needed).
+        auto hdrSlot = hdrgm::FrameCache::instance().getHdr();
+        auto sdrSlot = hdrgm::FrameCache::instance().getSdr();
+        if (!hdrSlot || !hdrSlot->valid()) {
+            syncStatusUi("Missing HDR capture: switch to HDR view and click Capture HDR first.");
+            return;
+        }
+        if (!sdrSlot || !sdrSlot->valid()) {
+            syncStatusUi("Missing SDR capture: switch to SDR view and click Capture SDR first.");
+            return;
+        }
+        if (hdrSlot->width != sdrSlot->width || hdrSlot->height != sdrSlot->height) {
+            syncStatusUi(
+                "Resolution mismatch: HDR (" + std::to_string(hdrSlot->width) + "x" +
+                std::to_string(hdrSlot->height) + ") != SDR (" +
+                std::to_string(sdrSlot->width) + "x" + std::to_string(sdrSlot->height) + ")");
+            return;
+        }
+
+        launchAsyncExport(hdrSlot, sdrSlot, cfg, outputPath);
+        syncStatusUi();
+        return;
+    }
+}
+
+}  // namespace
+
+using namespace OFX;
+
+GainMapExporterPluginFactory::GainMapExporterPluginFactory()
+    : PluginFactoryHelper<GainMapExporterPluginFactory>(
+          kPluginIdentifier, kPluginVersionMajor, kPluginVersionMinor) {}
+
+void GainMapExporterPluginFactory::describe(ImageEffectDescriptor& desc) {
+    desc.setLabels(kPluginName, kPluginName, kPluginName);
+    desc.setPluginGrouping(kPluginGrouping);
+    desc.setPluginDescription(kPluginDescription);
+
+    desc.addSupportedContext(eContextGeneral);
+    desc.addSupportedContext(eContextFilter);
+
+    desc.addSupportedBitDepth(eBitDepthFloat);
+
+    desc.setSingleInstance(false);
+    desc.setHostFrameThreading(false);
+    desc.setSupportsMultiResolution(false);
+    desc.setSupportsTiles(false);
+    desc.setTemporalClipAccess(false);
+    desc.setRenderTwiceAlways(false);
+    desc.setSupportsMultipleClipPARs(false);
+    desc.setNoSpatialAwareness(false);
+}
+
+void GainMapExporterPluginFactory::describeInContext(
+    ImageEffectDescriptor& desc,
+    ContextEnum context) {
+    // Primary input (HDR in Auto SDR or Dual-Input mode; active view in Manual single-input mode)
+    ClipDescriptor* srcClip = desc.defineClip(kOfxImageEffectSimpleSourceClipName);
+    srcClip->addSupportedComponent(ePixelComponentRGBA);
+    srcClip->setTemporalClipAccess(false);
+    srcClip->setSupportsTiles(false);
+    srcClip->setIsMask(false);
+
+    // Optional second RGB input for dual-branch Color-page wiring (only valid in eContextGeneral)
+    if (context == eContextGeneral) {
+        ClipDescriptor* sdrClip = desc.defineClip(kClipSdrInput);
+        sdrClip->addSupportedComponent(ePixelComponentRGBA);
+        sdrClip->setTemporalClipAccess(false);
+        sdrClip->setSupportsTiles(false);
+        sdrClip->setIsMask(false);
+        sdrClip->setOptional(true);
+    }
+
+    // Output clip (passthrough)
+    ClipDescriptor* dstClip = desc.defineClip(kOfxImageEffectOutputClipName);
+    dstClip->addSupportedComponent(ePixelComponentRGBA);
+    dstClip->setSupportsTiles(false);
+
+    PageParamDescriptor* page = desc.definePageParam("Controls");
+
+    // -------------------------------------------------------------------------
+    // Top-level Capture & Export controls
+    // -------------------------------------------------------------------------
+    {
+        ChoiceParamDescriptor* p = desc.defineChoiceParam(kParamMode);
+        p->setLabels("Mode", "Mode", "Mode");
+        p->setHint("HDR Only generates SDR automatically via tone mapping. Manual HDR + SDR uses either the optional SDR Input clip or the Capture HDR / Capture SDR buttons.");
+        p->appendOption("HDR Only (Auto SDR)");
+        p->appendOption("Manual HDR + SDR");
+        p->setDefault(0);
+        p->setAnimates(false);
+        page->addChild(*p);
+    }
+    {
+        PushButtonParamDescriptor* p = desc.definePushButtonParam(kParamCaptureHdrBtn);
+        p->setLabels("Capture HDR", "Capture HDR", "Capture HDR");
+        p->setHint("Capture current frame into the HDR memory slot (Manual mode).");
+        page->addChild(*p);
+    }
+    {
+        PushButtonParamDescriptor* p = desc.definePushButtonParam(kParamCaptureSdrBtn);
+        p->setLabels("Capture SDR", "Capture SDR", "Capture SDR");
+        p->setHint("Capture current frame into the SDR memory slot (Manual mode).");
+        page->addChild(*p);
+    }
+    {
+        PushButtonParamDescriptor* p = desc.definePushButtonParam(kParamExportBtn);
+        p->setLabels("Export GainMap JPG", "Export GainMap JPG", "Export GainMap JPG");
+        p->setHint("Encode and write an ISO 21496-1 / Ultra HDR GainMap JPEG to disk.");
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamAutoExportOnSdr);
+        p->setLabels("Auto Export After Capture SDR", "Auto Export After SDR", "Auto Export After Capture SDR");
+        p->setHint("When HDR is already captured, clicking Capture SDR immediately exports the GainMap JPEG.");
+        p->setDefault(false);
+        p->setAnimates(false);
+        page->addChild(*p);
+    }
+    {
+        PushButtonParamDescriptor* p = desc.definePushButtonParam(kParamClearCacheBtn);
+        p->setLabels("Clear Cache", "Clear Cache", "Clear Cache");
+        p->setHint("Free cached HDR and SDR frames from memory.");
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamStatus);
+        p->setLabels("Status", "Status", "Status");
+        p->setHint("Current capture state, last exported file, and HDR/SDR cache slots.");
+        p->setStringType(eStringTypeMultiLine);
+        p->setDefault("State: Idle\nHDR: Empty\nSDR: Empty");
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setEvaluateOnChange(false);
+        page->addChild(*p);
+    }
+
+    // -------------------------------------------------------------------------
+    // Output Settings Group
+    // -------------------------------------------------------------------------
+    GroupParamDescriptor* outputGroup = desc.defineGroupParam("outputGroup");
+    outputGroup->setLabels("Output Settings", "Output", "Output Settings");
+    outputGroup->setOpen(true);
+    page->addChild(*outputGroup);
+
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamOutputFolder);
+        p->setLabels("Output Folder", "Output Folder", "Output Folder");
+        p->setHint("Destination folder for exported .uhdr.jpg files. Leave empty to use Desktop/HDRGainMap_Exports.");
+        p->setStringType(eStringTypeSingleLine);
+        p->setDefault(hdrgm::getDefaultOutputFolderUtf8());
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        PushButtonParamDescriptor* p = desc.definePushButtonParam(kParamBrowseFolderBtn);
+        p->setLabels("Browse Folder...", "Browse...", "Browse Output Folder");
+        p->setHint("Choose the output folder using the native OS dialog.");
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        PushButtonParamDescriptor* p = desc.definePushButtonParam(kParamOpenFolderBtn);
+        p->setLabels("Open Output Folder", "Open Folder", "Open Output Folder");
+        p->setHint("Reveal the output folder in Explorer / Finder.");
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamFilenamePrefix);
+        p->setLabels("Filename Prefix", "Prefix", "Filename Prefix");
+        p->setHint("Base filename prefix for exported files.");
+        p->setStringType(eStringTypeSingleLine);
+        p->setDefault("GainMap");
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamAppendTimestamp);
+        p->setLabels("Append Timestamp & Frame", "Timestamp", "Append Timestamp & Frame");
+        p->setHint("Append _YYYYMMDD_HHMMSS_f<frame> to prevent overwriting previous exports.");
+        p->setDefault(true);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamAllowProxy);
+        p->setLabels("Allow Proxy Resolution", "Allow Proxy", "Allow Proxy Resolution");
+        p->setHint("When disabled (recommended), blocks capture if Playback > Timeline Proxy Resolution is Half or Quarter.");
+        p->setDefault(false);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+
+    // -------------------------------------------------------------------------
+    // Color Space Group
+    // -------------------------------------------------------------------------
+    GroupParamDescriptor* colorGroup = desc.defineGroupParam("colorGroup");
+    colorGroup->setLabels("Input Color Spaces", "Color Spaces", "Input Color Spaces");
+    colorGroup->setOpen(true);
+    page->addChild(*colorGroup);
+
+    {
+        ChoiceParamDescriptor* p = desc.defineChoiceParam(kParamHdrInputSpace);
+        p->setLabels("HDR Input Space", "HDR Space", "HDR Input Space");
+        p->setHint("Color space & transfer function of the HDR input entering this node.");
+        p->appendOption("BT.2020 PQ");
+        p->appendOption("Display P3 PQ");
+        p->setDefault(0);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*colorGroup);
+        page->addChild(*p);
+    }
+    {
+        ChoiceParamDescriptor* p = desc.defineChoiceParam(kParamGamutMapping);
+        p->setLabels("BT.2020 -> P3 Gamut", "Gamut Map", "BT.2020 to Display P3 Gamut Mapping");
+        p->setHint("How out-of-P3 colors from BT.2020 PQ are mapped into Display P3 PQ.");
+        p->appendOption("ACES 1.3 Compress");
+        p->appendOption("Clip");
+        p->setDefault(0);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*colorGroup);
+        page->addChild(*p);
+    }
+    {
+        ChoiceParamDescriptor* p = desc.defineChoiceParam(kParamSdrInputSpace);
+        p->setLabels("SDR Input Space", "SDR Space", "Manual SDR Input Space");
+        p->setHint("Color space & pure power gamma of manually captured SDR frames (converted to Display P3 G2.2).");
+        p->appendOption("Display P3 (G2.2)");
+        p->appendOption("Rec.709 (G2.4)");
+        p->appendOption("sRGB (G2.2)");
+        p->setDefault(0);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*colorGroup);
+        page->addChild(*p);
+    }
+
+    // -------------------------------------------------------------------------
+    // Auto SDR Tone Mapping Group
+    // -------------------------------------------------------------------------
+    GroupParamDescriptor* tmGroup = desc.defineGroupParam("toneMapGroup");
+    tmGroup->setLabels("Auto SDR Tone Mapping", "Tone Mapping", "Auto SDR Tone Mapping");
+    tmGroup->setOpen(true);
+    page->addChild(*tmGroup);
+
+    {
+        ChoiceParamDescriptor* p = desc.defineChoiceParam(kParamToneMap);
+        p->setLabels("Tone Mapping", "Tone Map", "SDR Tone Mapping Curve");
+        p->setHint("Max-channel hue-preserving tone curve for Auto SDR generation.");
+        p->appendOption("Reinhard");
+        p->appendOption("Clip");
+        p->appendOption("RCM DRT");
+        p->setDefault(0);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*tmGroup);
+        page->addChild(*p);
+    }
+    {
+        DoubleParamDescriptor* p = desc.defineDoubleParam(kParamSdrTmWhite);
+        p->setLabels("SDR TM White (nits)", "SDR White", "SDR Tone-Map White Point (nits)");
+        p->setHint("Target white level for the Auto SDR base tone map (default 120 nit). Does not alter libultrahdr's 203 nit gain map math.");
+        p->setRange(10.0, 1000.0);
+        p->setDisplayRange(50.0, 300.0);
+        p->setDefault(120.0);
+        p->setIncrement(5.0);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*tmGroup);
+        page->addChild(*p);
+    }
+    {
+        DoubleParamDescriptor* p = desc.defineDoubleParam(kParamRcmAdaptation);
+        p->setLabels("RCM Adaptation (nits)", "Adaptation", "RCM DRT Mid-Anchor Adaptation (nits)");
+        p->setHint("Mid-anchor level in nits for RCM DRT tone mapping (0.01..30, default 9.0).");
+        p->setRange(0.01, 30.0);
+        p->setDisplayRange(0.5, 30.0);
+        p->setDefault(9.0);
+        p->setIncrement(0.5);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*tmGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamBwSdr);
+        p->setLabels("B&W SDR Base", "B&W SDR", "B&W SDR Base (Color HDR)");
+        p->setHint("Desaturate Auto SDR base to BT.709 linear luma greyscale while keeping full-color HDR. Automatically forces RGB metadata.");
+        p->setDefault(false);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*tmGroup);
+        page->addChild(*p);
+    }
+
+    // -------------------------------------------------------------------------
+    // UltraHDR Encoding Group
+    // -------------------------------------------------------------------------
+    GroupParamDescriptor* encGroup = desc.defineGroupParam("encodeGroup");
+    encGroup->setLabels("UltraHDR Encoding", "Encoding", "UltraHDR Encoding Options");
+    encGroup->setOpen(false);
+    page->addChild(*encGroup);
+
+    {
+        IntParamDescriptor* p = desc.defineIntParam(kParamQuality);
+        p->setLabels("JPEG Quality", "Quality", "JPEG Quality");
+        p->setHint("JPEG compression quality (0..100) for both SDR base and gain map.");
+        p->setRange(0, 100);
+        p->setDisplayRange(50, 100);
+        p->setDefault(95);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+    {
+        DoubleParamDescriptor* p = desc.defineDoubleParam(kParamPeakNits);
+        p->setLabels("Target Peak (nits)", "Peak Nits", "Target HDR Display Peak Brightness (nits)");
+        p->setHint("Target HDR display peak brightness in nits (203..10000, default 1000). Also used as Max Input for RCM DRT.");
+        p->setRange(203.0, 10000.0);
+        p->setDisplayRange(203.0, 4000.0);
+        p->setDefault(1000.0);
+        p->setIncrement(50.0);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+    {
+        IntParamDescriptor* p = desc.defineIntParam(kParamGainmapScale);
+        p->setLabels("Gainmap Scale", "GM Scale", "Gainmap Downscale Factor");
+        p->setHint("Gain map downscale factor (1 = full resolution, 2 = half width/height, etc.).");
+        p->setRange(1, 128);
+        p->setDisplayRange(1, 8);
+        p->setDefault(1);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+    {
+        DoubleParamDescriptor* p = desc.defineDoubleParam(kParamGainmapGamma);
+        p->setLabels("Gainmap Gamma", "GM Gamma", "Gainmap Encoding Gamma");
+        p->setHint("Encoding gamma applied to the gain map image (default 1.0).");
+        p->setRange(0.1, 10.0);
+        p->setDisplayRange(0.5, 3.0);
+        p->setDefault(1.0);
+        p->setIncrement(0.1);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamMonoGainmap);
+        p->setLabels("Mono Gainmap (1-ch)", "Mono GM", "Single-Channel Luminance Gainmap");
+        p->setHint("Encode a 1-channel greyscale gain map for widest decoder compatibility. Mutually exclusive with B&W SDR and Force RGB Metadata.");
+        p->setDefault(false);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamForceRgbMeta);
+        p->setLabels("Force RGB Metadata", "Force RGB Meta", "Force 3-Channel ISO 21496-1 Metadata");
+        p->setHint("Force 3-channel ISO 21496-1 metadata even when per-channel stats collapse (recommended for RGB gain maps with XMP enabled).");
+        p->setDefault(false);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+
+    // Secret trigger parameter to force cache invalidation when Capture/Export is clicked
+    {
+        IntParamDescriptor* p = desc.defineIntParam(kParamTriggerNonce);
+        p->setLabels("Trigger Nonce", "Trigger Nonce", "Internal Trigger Nonce");
+        p->setDefault(0);
+        p->setRange(0, 0x7FFFFFFF);
+        p->setAnimates(false);
+        p->setIsSecret(true);
+        p->setEvaluateOnChange(true);
+        page->addChild(*p);
+    }
+}
+
+ImageEffect* GainMapExporterPluginFactory::createInstance(
+    OfxImageEffectHandle handle,
+    ContextEnum /*context*/) {
+    return new GainMapExporterPlugin(handle);
+}
+
+void OFX::Plugin::getPluginIDs(PluginFactoryArray& factoryArray) {
+    static GainMapExporterPluginFactory factory;
+    factoryArray.push_back(&factory);
+}
