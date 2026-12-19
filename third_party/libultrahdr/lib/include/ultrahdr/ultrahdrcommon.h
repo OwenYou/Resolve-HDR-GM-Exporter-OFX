@@ -6,6 +6,10 @@
  * <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
  * option. This file may not be copied, modified, or distributed
  * except according to those terms.
+ *
+ * MODIFIED (2026) by HDR GainMap Exporter Contributors:
+ * Added m_force_rgb_gainmap_metadata field to uhdr_encoder_private.
+ * See project NOTICE.md for details.
  */
 
 #ifndef ULTRAHDR_ULTRAHDRCOMMON_H

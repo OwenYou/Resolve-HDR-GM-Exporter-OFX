@@ -6,6 +6,10 @@
  * <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
  * option. This file may not be copied, modified, or distributed
  * except according to those terms.
+ *
+ * MODIFIED (2026) by HDR GainMap Exporter Contributors:
+ * Added mForceRgbGainmapMetadata member and accessors to JpegR.
+ * See project NOTICE.md for details.
  */
 
 #ifndef ULTRAHDR_JPEGR_H

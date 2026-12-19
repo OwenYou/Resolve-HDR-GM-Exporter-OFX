@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.18)
 cmake_policy(SET CMP0091 NEW)
 
-project(HDRGainMapExporterOFX VERSION 1.0.0 LANGUAGES C CXX)
+project(HDRGainMapExporterOFX VERSION 0.1.0 LANGUAGES C CXX)
 if(APPLE)
     enable_language(OBJCXX)
 endif()
@@ -164,6 +164,50 @@ set_target_properties(ofxs_support PROPERTIES
 )
 
 # -----------------------------------------------------------------------------
+# Version & Build Metadata (SemVer a.b.c, per-build second timestamp, Git SHA)
+# -----------------------------------------------------------------------------
+set(HDRGM_GENERATED_DIR "${CMAKE_BINARY_DIR}/generated")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/version_config.h.in"
+    "${HDRGM_GENERATED_DIR}/version_config.h"
+    @ONLY
+)
+
+string(TIMESTAMP HDRGM_PLIST_BUILD_VERSION "%Y%m%d.%H%M%S")
+
+set(HDRGM_BUILD_INFO_CPP "${HDRGM_GENERATED_DIR}/build_info.cpp")
+# Including an uncreated sentinel in OUTPUT guarantees build_info.cpp is refreshed
+# on every build without re-running CMake configure or recompiling other sources.
+add_custom_command(
+    OUTPUT
+        "${HDRGM_BUILD_INFO_CPP}"
+        "${HDRGM_GENERATED_DIR}/_always_refresh_build_info.stamp"
+    COMMAND ${CMAKE_COMMAND}
+        "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DOUTPUT_FILE=${HDRGM_BUILD_INFO_CPP}"
+        "-DPROJECT_VERSION=${PROJECT_VERSION}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/generate_build_info.cmake"
+    COMMENT "Updating build timestamp and Git commit info"
+    VERBATIM
+)
+
+add_library(hdrgm_build_info STATIC
+    src/build_info.h
+    "${HDRGM_BUILD_INFO_CPP}"
+)
+target_include_directories(hdrgm_build_info PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${HDRGM_GENERATED_DIR}"
+)
+if(MSVC)
+    target_compile_options(hdrgm_build_info PRIVATE /utf-8)
+endif()
+set_target_properties(hdrgm_build_info PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES
+)
+
+# -----------------------------------------------------------------------------
 # Core Color Pipeline + UltraHDR Exporter Library (reused by OFX plugins & tests)
 # -----------------------------------------------------------------------------
 add_library(hdrgm_core STATIC
@@ -173,7 +217,7 @@ add_library(hdrgm_core STATIC
     src/uhdr_exporter.cpp
 )
 target_include_directories(hdrgm_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(hdrgm_core PUBLIC uhdr_static Threads::Threads)
+target_link_libraries(hdrgm_core PUBLIC hdrgm_build_info uhdr_static Threads::Threads)
 if(MSVC)
     target_compile_definitions(hdrgm_core PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(hdrgm_core PRIVATE /utf-8)
@@ -208,19 +252,39 @@ elseif(APPLE)
 endif()
 
 function(add_hdrgm_ofx_target TARGET_NAME BUNDLE_NAME LANG_ZH)
-    add_library(${TARGET_NAME} MODULE ${OFX_PLUGIN_SRCS})
+    set(_target_srcs ${OFX_PLUGIN_SRCS})
+    if(WIN32)
+        if(LANG_ZH)
+            set(HDRGM_RC_DESCRIPTION "HDR GainMap Exporter OpenFX Plugin (Simplified Chinese)")
+        else()
+            set(HDRGM_RC_DESCRIPTION "HDR GainMap Exporter OpenFX Plugin (English)")
+        endif()
+        set(HDRGM_BUNDLE_NAME "${BUNDLE_NAME}")
+        set(_rc_file "${HDRGM_GENERATED_DIR}/${BUNDLE_NAME}_version.rc")
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/plugin_version.rc.in"
+            "${_rc_file}"
+            @ONLY
+        )
+        list(APPEND _target_srcs "${_rc_file}")
+    endif()
+
+    add_library(${TARGET_NAME} MODULE ${_target_srcs})
     target_link_libraries(${TARGET_NAME} PRIVATE hdrgm_core ofxs_support)
     target_compile_definitions(${TARGET_NAME} PRIVATE HDRGM_LANG_ZH=${LANG_ZH})
+
+    set(OFX_BUNDLE_ROOT "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle")
+    set(OFX_BUNDLE_LICENSES_DIR "${OFX_BUNDLE_ROOT}/Contents/Resources/licenses")
 
     if(WIN32)
         target_link_libraries(${TARGET_NAME} PRIVATE ole32 shell32 uuid)
         if(MSVC)
             target_compile_options(${TARGET_NAME} PRIVATE /utf-8)
         endif()
-        set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/Win64")
+        set(OFX_BUNDLE_BIN_DIR "${OFX_BUNDLE_ROOT}/Contents/Win64")
     elseif(APPLE)
         target_link_libraries(${TARGET_NAME} PRIVATE "-framework AppKit" "-framework Foundation")
-        set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/MacOS")
+        set(OFX_BUNDLE_BIN_DIR "${OFX_BUNDLE_ROOT}/Contents/MacOS")
         target_link_options(${TARGET_NAME} PRIVATE
             "-Wl,-exported_symbol,_OfxGetNumberOfPlugins"
             "-Wl,-exported_symbol,_OfxGetPlugin"
@@ -236,11 +300,11 @@ function(add_hdrgm_ofx_target TARGET_NAME BUNDLE_NAME LANG_ZH)
         set(HDRGM_BUNDLE_EXECUTABLE "${BUNDLE_NAME}.ofx")
         configure_file(
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
-            "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/Info.plist"
+            "${OFX_BUNDLE_ROOT}/Contents/Info.plist"
             @ONLY
         )
     else()
-        set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/Linux-x86-64")
+        set(OFX_BUNDLE_BIN_DIR "${OFX_BUNDLE_ROOT}/Contents/Linux-x86-64")
     endif()
 
     set_target_properties(${TARGET_NAME} PROPERTIES
@@ -255,6 +319,17 @@ function(add_hdrgm_ofx_target TARGET_NAME BUNDLE_NAME LANG_ZH)
         RUNTIME_OUTPUT_DIRECTORY_RELEASE "${OFX_BUNDLE_BIN_DIR}"
         LIBRARY_OUTPUT_DIRECTORY_DEBUG "${OFX_BUNDLE_BIN_DIR}"
         RUNTIME_OUTPUT_DIRECTORY_DEBUG "${OFX_BUNDLE_BIN_DIR}"
+    )
+
+    # Package open-source license and attribution notices into each binary bundle.
+    add_custom_command(TARGET ${TARGET_NAME} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${OFX_BUNDLE_LICENSES_DIR}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
+            "${CMAKE_CURRENT_SOURCE_DIR}/NOTICE.md"
+            "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
+            "${OFX_BUNDLE_LICENSES_DIR}/"
+        COMMENT "Copying open-source license notices into ${BUNDLE_NAME}.ofx.bundle"
     )
 endfunction()
 

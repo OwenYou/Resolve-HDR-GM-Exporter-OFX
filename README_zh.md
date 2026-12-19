@@ -95,6 +95,17 @@
 | **单通道亮度 GainMap** | `关闭` | 输出单通道灰度 GainMap 以获取最广解码兼容性；与 `黑白 SDR 底图` 及 `强制 RGB 元数据` 互斥。 |
 | **强制 RGB 元数据** | `关闭` | 即使各通道统计退化为一致，也强制写入三通道 ISO 21496-1 元数据。 |
 
+### 关于（只读分栏，默认折叠）
+
+| 标签 | 说明 |
+| :--- | :--- |
+| **版本** | 语义化版本号（`major.minor.bugfix`，从 `0.1.0` 起）。 |
+| **构建号** | 精确到秒的构建时间戳（`YYYYMMDD-HHMMSS`，每次构建自动刷新）。 |
+| **Git 提交** | 构建所对应的短 Git Commit 哈希（若存在未提交修改则附带 `-dirty` 后缀，鼠标悬停提示完整 40 位哈希）。 |
+| **开源协议** | 本项目协议（`MIT 开源协议`，完整协议位于插件包 `Contents/Resources/licenses/`）。 |
+| **开源组件** | 内嵌开源库列表（`libultrahdr`、`OpenFX`、`libjpeg-turbo`）。 |
+| **Gain Map 声明** | 来自 `libultrahdr` 的必需 Adobe Gain Map 合规声明。 |
+
 ## 编译指南
 
 ### Windows (x64)
@@ -142,18 +153,38 @@ build-win64\test_pipeline.exe
 
 ## 项目结构
 
+- `src/build_info.h`、`cmake/version_config.h.in`、`cmake/generate_build_info.cmake`：统一的语义化版本号（`major.minor.bugfix`）及构建期秒级时间戳与 Git 提交哈希生成脚本。
 - `src/i18n.h`：编译期中/英双语字符串表与独立插件标识符定义（`HDRGM_LANG_ZH=0|1`）。
-- `src/plugin.h`、`src/plugin.cpp`：OpenFX 插件入口、参数界面、`isIdentity()` 透传、缩略图/代理保护与全实例状态同步。
+- `src/plugin.h`、`src/plugin.cpp`：OpenFX 插件入口、参数界面、`isIdentity()` 透传、缩略图/代理保护、全实例状态同步与只读“关于”分栏。
 - `src/color_pipeline.h`、`src/color_pipeline.cpp`：多线程 C++17 色彩管线（PQ EOTF/OETF、Bradford 色适应矩阵、ACES 1.3 RGC、`RCM DRT` / `Reinhard` / `Clip`、RGBA1010102 与 RGBA8888 打包）。
 - `src/uhdr_exporter.h`、`src/uhdr_exporter.cpp`：API-1 `libultrahdr` 编码封装与 UTF-8 文件写入。
 - `src/frame_cache.h`、`src/frame_cache.cpp`：进程级线程安全 HDR/SDR 单帧缓存与原子 `StatusSnapshot`。
 - `src/file_dialog*`：Windows（`IFileOpenDialog` / `ShellExecuteW`）与 macOS（`NSOpenPanel` / `NSWorkspace`）原生文件夹选择与定位。
 - `src/main_thread_dispatch*`：跨平台主界面线程派发器（Windows `HWND_MESSAGE`、macOS GCD 主队列）。
 - `third_party/`：内置定制版 `libultrahdr`、OpenFX 1.4 C++ Support 库及 Windows 静态 `libjpeg-turbo`。
+- `LICENSE`、`NOTICE.md`、`THIRD_PARTY_NOTICES.md`：项目 MIT 协议、必需合规归属声明、`libultrahdr` 本地修改清单及所有第三方完整协议原文（构建时自动打包进每个 `.ofx.bundle/Contents/Resources/licenses/`）。
 - `tests/test_pipeline.cpp`：独立 C++ 自测与 raw float32 命令行编码验证工具。
+
+## 版本规范
+
+本项目采用 **语义化版本号**（`major.minor.bugfix`，从 `0.1.0` 起），在 `CMakeLists.txt` 中统一维护。每次构建都会自动将以下信息写入二进制资源与插件底部的 **关于** 面板：
+- **版本**：`major.minor.bugfix`（如 `0.1.0`）
+- **构建号**：精确到秒的本地构建时间戳（`YYYYMMDD-HHMMSS`）
+- **Git 提交**：构建源码对应的 Git Commit 哈希（若工作区存在未提交改动则标注 `-dirty`）
 
 ## 适用范围与限制
 
 - **单帧导出**：当前版本聚焦于当前播放头位置的单帧采集与导出（批量多帧导出留待后续版本）。
 - **色彩管理**：不依赖项目级 Resolve Color Management（RCM）或输出缩放，请确保进入本 OFX 节点的画面与所选的 `HDR 输入空间` / `SDR 输入空间` 一致。
 - **元数据与编码规范**：HDR 与 SDR 双版本均以 Display P3 编码（`use_base_cg=true`），经 `libultrahdr` API-1 同时写入 ISO 21496-1 与 `hdrgm:` XMP 元数据。
+
+## 开源协议与第三方合规声明
+
+本仓库中的原创代码、构建脚本与文档采用 **[MIT License](LICENSE)** 开源协议（`Copyright (c) 2026 HDR GainMap Exporter Contributors`）。
+
+本项目引入并静态链接了多项第三方开源组件（`libultrahdr`、`Google image_io`、`modp_b64`、`OpenFX 1.4`、`libjpeg-turbo`）。每次构建都会自动将 `LICENSE`、`NOTICE.md` 与 `THIRD_PARTY_NOTICES.md` 打包至各插件包的 `Contents/Resources/licenses/` 目录中，以满足二进制分发的合规要求。
+
+- This product includes Gain Map technology under license by Adobe.
+- This software is based in part on the work of the Independent JPEG Group.
+
+完整的 `libultrahdr` 本地修改披露（遵循 Apache-2.0 第 4(b) 条）与所有第三方开源协议原文请分别查阅 **[NOTICE.md](NOTICE.md)** 与 **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)**。

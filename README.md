@@ -95,6 +95,17 @@ A single build produces **both English and Simplified Chinese bundles** with dis
 | **Mono Gainmap (1-ch)** | `Off` | Single-channel luminance gain map for widest decoder compatibility. Mutually exclusive with `B&W SDR Base` and `Force RGB Metadata`. |
 | **Force RGB Metadata** | `Off` | Forces 3-channel ISO 21496-1 metadata even when per-channel statistics collapse. |
 
+### About (Read-Only, Collapsed by Default)
+
+| Label | Description |
+| :--- | :--- |
+| **Version** | Semantic version (`major.minor.bugfix`, starting from `0.1.0`). |
+| **Build** | Exact build timestamp (`YYYYMMDD-HHMMSS`, precise to the second, refreshed on every build). |
+| **Git Commit** | Short Git commit hash (with `-dirty` suffix if built from uncommitted tracked changes; full 40-char SHA shown in tooltip). |
+| **License** | Project license (`MIT License`, pointing to bundled license files in `Contents/Resources/licenses/`). |
+| **Third-Party** | Summary of embedded open-source libraries (`libultrahdr`, `OpenFX`, `libjpeg-turbo`). |
+| **Gain Map Notice** | Required Adobe Gain Map attribution notice from `libultrahdr`. |
+
 ## Building
 
 ### Windows (x64)
@@ -142,18 +153,38 @@ build-win64\test_pipeline.exe
 
 ## Project Structure
 
+- `src/build_info.h`, `cmake/version_config.h.in`, `cmake/generate_build_info.cmake`: Unified SemVer (`major.minor.bugfix`) and per-build second-precision build timestamp & Git commit hash generator.
 - `src/i18n.h`: Compile-time English / Simplified Chinese string table and distinct plugin identifiers (`HDRGM_LANG_ZH=0|1`).
-- `src/plugin.h`, `src/plugin.cpp`: OpenFX plugin entry, UI parameters, `isIdentity()` passthrough, thumbnail/proxy guards, and live-instance status sync.
+- `src/plugin.h`, `src/plugin.cpp`: OpenFX plugin entry, UI parameters, `isIdentity()` passthrough, thumbnail/proxy guards, live-instance status sync, and read-only About section.
 - `src/color_pipeline.h`, `src/color_pipeline.cpp`: Multi-threaded C++17 color math (PQ EOTF/OETF, Bradford CAT matrices, ACES 1.3 RGC, `RCM DRT` / `Reinhard` / `Clip`, RGBA1010102 & RGBA8888 packing).
 - `src/uhdr_exporter.h`, `src/uhdr_exporter.cpp`: API-1 `libultrahdr` encoder wrapper and UTF-8 file writer.
 - `src/frame_cache.h`, `src/frame_cache.cpp`: Process-wide thread-safe HDR/SDR single-frame cache and atomic `StatusSnapshot`.
 - `src/file_dialog*`: Native Windows (`IFileOpenDialog` / `ShellExecuteW`) and macOS (`NSOpenPanel` / `NSWorkspace`) folder picker & reveal helpers.
 - `src/main_thread_dispatch*`: Cross-platform main-GUI-thread dispatcher (`HWND_MESSAGE` on Windows, GCD main queue on macOS).
 - `third_party/`: Vendored patched `libultrahdr`, OpenFX 1.4 C++ Support library, and prebuilt Windows static `libjpeg-turbo`.
+- `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`: Project MIT license, mandatory attribution notices, `libultrahdr` patch disclosure, and verbatim third-party license texts (also packaged into each `.ofx.bundle/Contents/Resources/licenses/`).
 - `tests/test_pipeline.cpp`: Standalone C++ verification test suite and raw float32 CLI encoder.
+
+## Versioning
+
+This project follows **Semantic Versioning** (`major.minor.bugfix`, starting from `0.1.0`), configured from a single source of truth in `CMakeLists.txt`. Every build stamps the plugin binary and **About** panel with:
+- **Version**: `major.minor.bugfix` (e.g. `0.1.0`)
+- **Build**: Local build timestamp precise to the second (`YYYYMMDD-HHMMSS`)
+- **Git Commit**: Source Git commit hash (with `-dirty` indicator when built with uncommitted tracked changes)
 
 ## Scope & Limitations
 
 - **Single-frame export**: Captures and exports one frame at the current playhead position (batch multi-frame export is out of scope for v1).
 - **Color management**: Does not depend on Resolve Color Management (RCM) or Output Sizing; ensure the signal entering the OFX node matches the selected `HDR Input Space` / `SDR Input Space`.
 - **Metadata & encoding**: Encodes both base and alternate renditions in Display P3 (`use_base_cg=true`) via `libultrahdr` API-1, embedding both ISO 21496-1 and `hdrgm:` XMP metadata.
+
+## License & Third-Party Notices
+
+Original code, scripts, and documentation in this repository are licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 HDR GainMap Exporter Contributors`).
+
+This project incorporates and statically links open-source third-party components (`libultrahdr`, `Google image_io`, `modp_b64`, `OpenFX 1.4`, and `libjpeg-turbo`). Every built `.ofx.bundle` automatically includes `LICENSE`, `NOTICE.md`, and `THIRD_PARTY_NOTICES.md` under `Contents/Resources/licenses/` for binary redistribution compliance.
+
+- This product includes Gain Map technology under license by Adobe.
+- This software is based in part on the work of the Independent JPEG Group.
+
+See **[NOTICE.md](NOTICE.md)** (including the full list of local modifications to `libultrahdr` per Apache-2.0 Section 4(b)) and **[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)** for full verbatim license texts.

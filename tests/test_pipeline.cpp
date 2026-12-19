@@ -1,3 +1,4 @@
+#include "build_info.h"
 #include "color_pipeline.h"
 #include "uhdr_exporter.h"
 
@@ -15,6 +16,42 @@ namespace {
 
 bool runSelfTests() {
     using namespace hdrgm;
+
+    // 0. Build metadata & SemVer validation
+    {
+        const std::string ver = build_info::versionString();
+        const std::string expectedVer =
+            std::to_string(build_info::kVersionMajor) + "." +
+            std::to_string(build_info::kVersionMinor) + "." +
+            std::to_string(build_info::kVersionPatch);
+        const std::string buildNum = build_info::buildNumber();
+        const std::string gitShort = build_info::gitCommitShort();
+        const std::string gitFull = build_info::gitCommitFull();
+
+        std::cout << "Build info: v" << ver
+                  << " | build " << buildNum
+                  << " | git " << gitShort << "\n";
+
+        if (ver != expectedVer) {
+            std::cerr << "FAIL: Version mismatch: " << ver << " != " << expectedVer << "\n";
+            return false;
+        }
+        if (buildNum.size() != 15 || buildNum[8] != '-') {
+            std::cerr << "FAIL: Unexpected build number format: " << buildNum << "\n";
+            return false;
+        }
+        for (size_t i = 0; i < buildNum.size(); ++i) {
+            if (i == 8) continue;
+            if (buildNum[i] < '0' || buildNum[i] > '9') {
+                std::cerr << "FAIL: Non-digit in build number: " << buildNum << "\n";
+                return false;
+            }
+        }
+        if (gitShort.empty() || gitFull.empty()) {
+            std::cerr << "FAIL: Empty Git commit info\n";
+            return false;
+        }
+    }
 
     // 1. PQ EOTF <-> OETF roundtrip
     for (int i = 0; i <= 1000; ++i) {

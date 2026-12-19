@@ -224,6 +224,43 @@ constexpr const char* kHintForceRgbMeta = HDRGM_TR(
     "Force 3-channel ISO 21496-1 metadata even when per-channel stats collapse (recommended for RGB gain maps with XMP enabled).",
     "即使各通道统计值退化为一致，也强制写入三通道 ISO 21496-1 元数据（启用 XMP 的 RGB GainMap 推荐开启）。");
 
+// About group
+constexpr const char* kGroupAbout = HDRGM_TR("About", "关于");
+
+constexpr const char* kLabelAboutVersion = HDRGM_TR("Version", "版本");
+constexpr const char* kHintAboutVersion = HDRGM_TR(
+    "Semantic version following major.minor.bugfix.",
+    "遵循 major.minor.bugfix 规则的语义化版本号。");
+
+constexpr const char* kLabelAboutBuild = HDRGM_TR("Build", "构建号");
+constexpr const char* kHintAboutBuildPrefix = HDRGM_TR(
+    "Build timestamp (YYYYMMDD-HHMMSS, precise to second): ",
+    "精确到秒的构建时间戳（YYYYMMDD-HHMMSS）：");
+
+constexpr const char* kLabelAboutGitCommit = HDRGM_TR("Git Commit", "Git 提交");
+constexpr const char* kHintAboutGitCommitPrefix = HDRGM_TR(
+    "Git commit hash from which this binary was built: ",
+    "本次构建所对应的 Git Commit 哈希：");
+
+constexpr const char* kLabelAboutLicense = HDRGM_TR("License", "开源协议");
+constexpr const char* kValAboutLicense = HDRGM_TR("MIT License", "MIT 开源协议");
+constexpr const char* kHintAboutLicense = HDRGM_TR(
+    "Copyright (c) 2026 HDR GainMap Exporter Contributors. Licensed under the MIT License. See LICENSE, NOTICE.md, and THIRD_PARTY_NOTICES.md in Contents/Resources/licenses/.",
+    "Copyright (c) 2026 HDR GainMap Exporter Contributors。采用 MIT 开源协议发布，完整协议与第三方声明见插件包 Contents/Resources/licenses/ 下的 LICENSE、NOTICE.md 与 THIRD_PARTY_NOTICES.md。");
+
+constexpr const char* kLabelAboutThirdParty = HDRGM_TR("Third-Party", "开源组件");
+constexpr const char* kValAboutThirdParty = "libultrahdr, OpenFX, libjpeg-turbo";
+constexpr const char* kHintAboutThirdParty = HDRGM_TR(
+    "Includes libultrahdr (Apache-2.0 / MIT), Google image_io (Apache-2.0), modp_b64 (BSD-3-Clause), OpenFX 1.4 Support (BSD-3-Clause), and libjpeg-turbo (IJG / BSD-3-Clause / zlib). This software is based in part on the work of the Independent JPEG Group.",
+    "内嵌开源组件：libultrahdr（Apache-2.0 / MIT）、Google image_io（Apache-2.0）、modp_b64（BSD-3-Clause）、OpenFX 1.4 Support（BSD-3-Clause）与 libjpeg-turbo（IJG / BSD-3-Clause / zlib）。This software is based in part on the work of the Independent JPEG Group.");
+
+constexpr const char* kLabelAboutGainMapNotice = HDRGM_TR("Gain Map Notice", "Gain Map 声明");
+constexpr const char* kValAboutGainMapNotice =
+    "This product includes Gain Map technology under license by Adobe.";
+constexpr const char* kHintAboutGainMapNotice = HDRGM_TR(
+    "Required attribution notice from libultrahdr (adobe-hdr-gain-map-license/NOTICE).",
+    "来自 libultrahdr (adobe-hdr-gain-map-license/NOTICE) 的必需合规声明：本产品包含经 Adobe 许可的 Gain Map 技术。");
+
 // Runtime status strings
 constexpr const char* kStatusIdle = HDRGM_TR("Idle", "空闲");
 constexpr const char* kStatusEmpty = HDRGM_TR("Empty", "空");

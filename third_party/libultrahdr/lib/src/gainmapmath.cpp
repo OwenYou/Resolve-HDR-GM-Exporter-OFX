@@ -6,6 +6,10 @@
  * <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
  * option. This file may not be copied, modified, or distributed
  * except according to those terms.
+ *
+ * MODIFIED (2026) by HDR GainMap Exporter Contributors:
+ * Replaced IEC 61966-2-1 piecewise srgbInvOetf/srgbOetf with pure power 2.2.
+ * See project NOTICE.md for details.
  */
 
 #include <cmath>

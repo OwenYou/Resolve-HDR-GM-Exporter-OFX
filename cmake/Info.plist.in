@@ -15,8 +15,10 @@
     <key>CFBundlePackageType</key>
     <string>BNDL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>@PROJECT_VERSION@</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>@HDRGM_PLIST_BUILD_VERSION@</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright (c) 2026 HDR GainMap Exporter Contributors. MIT License.</string>
 </dict>
 </plist>

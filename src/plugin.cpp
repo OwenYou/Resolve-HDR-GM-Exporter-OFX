@@ -1,5 +1,6 @@
 #include "plugin.h"
 
+#include "build_info.h"
 #include "color_pipeline.h"
 #include "file_dialog.h"
 #include "frame_cache.h"
@@ -28,8 +29,8 @@ constexpr const char* kPluginName = hdrgm::i18n::kPluginName;
 constexpr const char* kPluginGrouping = hdrgm::i18n::kPluginGrouping;
 constexpr const char* kPluginDescription = hdrgm::i18n::kPluginDescription;
 constexpr const char* kPluginIdentifier = hdrgm::i18n::kPluginIdentifier;
-constexpr int kPluginVersionMajor = 1;
-constexpr int kPluginVersionMinor = 0;
+constexpr int kPluginVersionMajor = hdrgm::build_info::kVersionMajor;
+constexpr int kPluginVersionMinor = hdrgm::build_info::kVersionMinor;
 
 // Optional secondary RGB input clip (exposed in eContextGeneral on Color page)
 constexpr const char* kClipSdrInput = "SDR Input";
@@ -68,6 +69,13 @@ constexpr const char* kParamGainmapScale = "gainmapScale";
 constexpr const char* kParamGainmapGamma = "gainmapGamma";
 constexpr const char* kParamMonoGainmap = "monoGainmap";
 constexpr const char* kParamForceRgbMeta = "forceRgbMeta";
+
+constexpr const char* kParamAboutVersion = "aboutVersion";
+constexpr const char* kParamAboutBuild = "aboutBuild";
+constexpr const char* kParamAboutGitCommit = "aboutGitCommit";
+constexpr const char* kParamAboutLicense = "aboutLicense";
+constexpr const char* kParamAboutThirdParty = "aboutThirdParty";
+constexpr const char* kParamAboutGainMapNotice = "aboutGainMapNotice";
 
 // Secret counter parameter bumped to invalidate DaVinci Resolve's frame cache on button click
 constexpr const char* kParamTriggerNonce = "triggerNonce";
@@ -722,7 +730,13 @@ void GainMapExporterPlugin::changedParam(
     // Always runs on the host's main GUI thread; initialize main-thread UI dispatcher once.
     hdrgm::ensureMainThreadDispatcher();
 
-    if (paramName == kParamTriggerNonce) {
+    if (paramName == kParamTriggerNonce ||
+        paramName == kParamAboutVersion ||
+        paramName == kParamAboutBuild ||
+        paramName == kParamAboutGitCommit ||
+        paramName == kParamAboutLicense ||
+        paramName == kParamAboutThirdParty ||
+        paramName == kParamAboutGainMapNotice) {
         return;
     }
 
@@ -895,6 +909,12 @@ void GainMapExporterPluginFactory::describe(ImageEffectDescriptor& desc) {
     desc.setLabels(kPluginName, kPluginName, kPluginName);
     desc.setPluginGrouping(kPluginGrouping);
     desc.setPluginDescription(kPluginDescription);
+    desc.setVersion(
+        hdrgm::build_info::kVersionMajor,
+        hdrgm::build_info::kVersionMinor,
+        hdrgm::build_info::kVersionPatch,
+        0,
+        hdrgm::build_info::fullVersionLabel());
 
     desc.addSupportedContext(eContextGeneral);
     desc.addSupportedContext(eContextFilter);
@@ -1289,6 +1309,93 @@ void GainMapExporterPluginFactory::describeInContext(
         p->setAnimates(false);
         p->setEvaluateOnChange(false);
         p->setParent(*encGroup);
+        page->addChild(*p);
+    }
+
+    // -------------------------------------------------------------------------
+    // About Group (Read-Only Version, Build, Git Commit, and License Notices)
+    // -------------------------------------------------------------------------
+    GroupParamDescriptor* aboutGroup = desc.defineGroupParam("aboutGroup");
+    aboutGroup->setLabels(hdrgm::i18n::kGroupAbout, hdrgm::i18n::kGroupAbout, hdrgm::i18n::kGroupAbout);
+    aboutGroup->setOpen(false);
+    page->addChild(*aboutGroup);
+
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamAboutVersion);
+        p->setLabels(hdrgm::i18n::kLabelAboutVersion, hdrgm::i18n::kLabelAboutVersion, hdrgm::i18n::kLabelAboutVersion);
+        p->setHint(hdrgm::i18n::kHintAboutVersion);
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::build_info::versionString());
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*aboutGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamAboutBuild);
+        p->setLabels(hdrgm::i18n::kLabelAboutBuild, hdrgm::i18n::kLabelAboutBuild, hdrgm::i18n::kLabelAboutBuild);
+        p->setHint(std::string(hdrgm::i18n::kHintAboutBuildPrefix) + hdrgm::build_info::buildTimestamp());
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::build_info::buildNumber());
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*aboutGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamAboutGitCommit);
+        p->setLabels(hdrgm::i18n::kLabelAboutGitCommit, hdrgm::i18n::kLabelAboutGitCommit, hdrgm::i18n::kLabelAboutGitCommit);
+        p->setHint(std::string(hdrgm::i18n::kHintAboutGitCommitPrefix) + hdrgm::build_info::gitCommitFull());
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::build_info::gitCommitShort());
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*aboutGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamAboutLicense);
+        p->setLabels(hdrgm::i18n::kLabelAboutLicense, hdrgm::i18n::kLabelAboutLicense, hdrgm::i18n::kLabelAboutLicense);
+        p->setHint(hdrgm::i18n::kHintAboutLicense);
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::i18n::kValAboutLicense);
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*aboutGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamAboutThirdParty);
+        p->setLabels(hdrgm::i18n::kLabelAboutThirdParty, hdrgm::i18n::kLabelAboutThirdParty, hdrgm::i18n::kLabelAboutThirdParty);
+        p->setHint(hdrgm::i18n::kHintAboutThirdParty);
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::i18n::kValAboutThirdParty);
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*aboutGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamAboutGainMapNotice);
+        p->setLabels(hdrgm::i18n::kLabelAboutGainMapNotice, hdrgm::i18n::kLabelAboutGainMapNotice, hdrgm::i18n::kLabelAboutGainMapNotice);
+        p->setHint(hdrgm::i18n::kHintAboutGainMapNotice);
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::i18n::kValAboutGainMapNotice);
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*aboutGroup);
         page->addChild(*p);
     }
 

@@ -6,6 +6,10 @@
  * <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
  * option. This file may not be copied, modified, or distributed
  * except according to those terms.
+ *
+ * MODIFIED (2026) by HDR GainMap Exporter Contributors:
+ * Added optional forceMultiChannel parameter to encodeGainmapMetadata().
+ * See project NOTICE.md for details.
  */
 
 #ifndef ULTRAHDR_GAINMAPMETADATA_H
