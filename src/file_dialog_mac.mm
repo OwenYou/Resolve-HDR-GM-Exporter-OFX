@@ -1,4 +1,5 @@
 #include "file_dialog.h"
+#include "i18n.h"
 
 #ifdef __APPLE__
 
@@ -20,7 +21,10 @@ bool pickFolderDialog(const std::string& initialFolderUtf8, std::string& outFold
             [panel setCanChooseFiles:NO];
             [panel setAllowsMultipleSelection:NO];
             [panel setCanCreateDirectories:YES];
-            [panel setTitle:@"Select GainMap JPEG Output Folder"];
+            NSString* titleStr = [NSString stringWithUTF8String:i18n::kDialogTitleUtf8];
+            if (titleStr) {
+                [panel setTitle:titleStr];
+            }
 
             if (!initialFolderUtf8.empty()) {
                 NSString* initPath = [NSString stringWithUTF8String:initialFolderUtf8.c_str()];

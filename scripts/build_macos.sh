@@ -30,10 +30,16 @@ cmake --build "$BUILD_DIR" --config Release
 echo "=== Running C++ self-tests ==="
 "$BUILD_DIR/test_pipeline"
 
-echo "=== Verifying exported symbols ==="
+echo "=== Verifying exported symbols (EN) ==="
 nm -gU "$BUILD_DIR/HDRGainMapExporter.ofx.bundle/Contents/MacOS/HDRGainMapExporter.ofx"
 
+echo "=== Verifying exported symbols (ZH) ==="
+nm -gU "$BUILD_DIR/HDRGainMapExporter_ZH.ofx.bundle/Contents/MacOS/HDRGainMapExporter_ZH.ofx"
+
 echo "=== Build complete ==="
-echo "Bundle: $BUILD_DIR/HDRGainMapExporter.ofx.bundle"
-echo "To install for DaVinci Resolve, run:"
+echo "Bundles (can be installed individually or side-by-side):"
+echo "  English: $BUILD_DIR/HDRGainMapExporter.ofx.bundle"
+echo "  Chinese: $BUILD_DIR/HDRGainMapExporter_ZH.ofx.bundle"
+echo "To install for DaVinci Resolve, copy either or both bundles:"
 echo "  sudo cp -R \"$BUILD_DIR/HDRGainMapExporter.ofx.bundle\" /Library/OFX/Plugins/"
+echo "  sudo cp -R \"$BUILD_DIR/HDRGainMapExporter_ZH.ofx.bundle\" /Library/OFX/Plugins/"

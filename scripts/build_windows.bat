@@ -48,6 +48,8 @@ echo === Running C++ self-tests ===
 if errorlevel 1 exit /b 1
 
 echo === Build complete ===
-echo Bundle: %BUILD_DIR%\HDRGainMapExporter.ofx.bundle
-echo To install for DaVinci Resolve, copy the bundle folder to:
-echo   C:\Program Files\Common Files\OFX\Plugins\HDRGainMapExporter.ofx.bundle
+echo Bundles (can be installed individually or side-by-side):
+echo   English: %BUILD_DIR%\HDRGainMapExporter.ofx.bundle
+echo   Chinese: %BUILD_DIR%\HDRGainMapExporter_ZH.ofx.bundle
+echo To install for DaVinci Resolve, copy either or both .ofx.bundle folders to:
+echo   C:\Program Files\Common Files\OFX\Plugins\

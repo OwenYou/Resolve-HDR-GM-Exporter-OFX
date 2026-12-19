@@ -164,20 +164,19 @@ set_target_properties(ofxs_support PROPERTIES
 )
 
 # -----------------------------------------------------------------------------
-# Core Color Pipeline + UltraHDR Exporter Library (reused by OFX plugin & tests)
+# Core Color Pipeline + UltraHDR Exporter Library (reused by OFX plugins & tests)
 # -----------------------------------------------------------------------------
 add_library(hdrgm_core STATIC
     src/color_pipeline.h
     src/color_pipeline.cpp
     src/uhdr_exporter.h
     src/uhdr_exporter.cpp
-    src/frame_cache.h
-    src/frame_cache.cpp
 )
 target_include_directories(hdrgm_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(hdrgm_core PUBLIC uhdr_static Threads::Threads)
 if(MSVC)
     target_compile_definitions(hdrgm_core PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(hdrgm_core PRIVATE /utf-8)
 endif()
 set_target_properties(hdrgm_core PROPERTIES
     CXX_VISIBILITY_PRESET hidden
@@ -185,11 +184,14 @@ set_target_properties(hdrgm_core PROPERTIES
 )
 
 # -----------------------------------------------------------------------------
-# OpenFX Plugin Target -> HDRGainMapExporter.ofx.bundle
+# OpenFX Plugin Targets -> English & Simplified Chinese bundles (side-by-side)
 # -----------------------------------------------------------------------------
 set(OFX_PLUGIN_SRCS
+    src/i18n.h
     src/plugin.h
     src/plugin.cpp
+    src/frame_cache.h
+    src/frame_cache.cpp
     src/file_dialog.h
     src/main_thread_dispatch.h
 )
@@ -205,40 +207,59 @@ elseif(APPLE)
     )
 endif()
 
-add_library(HDRGainMapExporter MODULE ${OFX_PLUGIN_SRCS})
-target_link_libraries(HDRGainMapExporter PRIVATE hdrgm_core ofxs_support)
+function(add_hdrgm_ofx_target TARGET_NAME BUNDLE_NAME LANG_ZH)
+    add_library(${TARGET_NAME} MODULE ${OFX_PLUGIN_SRCS})
+    target_link_libraries(${TARGET_NAME} PRIVATE hdrgm_core ofxs_support)
+    target_compile_definitions(${TARGET_NAME} PRIVATE HDRGM_LANG_ZH=${LANG_ZH})
 
-if(WIN32)
-    target_link_libraries(HDRGainMapExporter PRIVATE ole32 shell32 uuid)
-    set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/HDRGainMapExporter.ofx.bundle/Contents/Win64")
-elseif(APPLE)
-    target_link_libraries(HDRGainMapExporter PRIVATE "-framework AppKit" "-framework Foundation")
-    set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/HDRGainMapExporter.ofx.bundle/Contents/MacOS")
-    target_link_options(HDRGainMapExporter PRIVATE
-        "-Wl,-exported_symbol,_OfxGetNumberOfPlugins"
-        "-Wl,-exported_symbol,_OfxGetPlugin"
-    )
-    configure_file(
-        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
-        "${CMAKE_BINARY_DIR}/HDRGainMapExporter.ofx.bundle/Contents/Info.plist"
-        @ONLY
-    )
-else()
-    set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/HDRGainMapExporter.ofx.bundle/Contents/Linux-x86-64")
-endif()
+    if(WIN32)
+        target_link_libraries(${TARGET_NAME} PRIVATE ole32 shell32 uuid)
+        if(MSVC)
+            target_compile_options(${TARGET_NAME} PRIVATE /utf-8)
+        endif()
+        set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/Win64")
+    elseif(APPLE)
+        target_link_libraries(${TARGET_NAME} PRIVATE "-framework AppKit" "-framework Foundation")
+        set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/MacOS")
+        target_link_options(${TARGET_NAME} PRIVATE
+            "-Wl,-exported_symbol,_OfxGetNumberOfPlugins"
+            "-Wl,-exported_symbol,_OfxGetPlugin"
+        )
+        if(LANG_ZH)
+            set(HDRGM_BUNDLE_REGION "zh-Hans")
+            set(HDRGM_BUNDLE_IDENTIFIER "com.hdrgm.GainMapExporter.zh")
+        else()
+            set(HDRGM_BUNDLE_REGION "en")
+            set(HDRGM_BUNDLE_IDENTIFIER "com.hdrgm.GainMapExporter")
+        endif()
+        set(HDRGM_BUNDLE_NAME "${BUNDLE_NAME}")
+        set(HDRGM_BUNDLE_EXECUTABLE "${BUNDLE_NAME}.ofx")
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/Info.plist.in"
+            "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/Info.plist"
+            @ONLY
+        )
+    else()
+        set(OFX_BUNDLE_BIN_DIR "${CMAKE_BINARY_DIR}/${BUNDLE_NAME}.ofx.bundle/Contents/Linux-x86-64")
+    endif()
 
-set_target_properties(HDRGainMapExporter PROPERTIES
-    PREFIX ""
-    SUFFIX ".ofx"
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN YES
-    LIBRARY_OUTPUT_DIRECTORY "${OFX_BUNDLE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY "${OFX_BUNDLE_BIN_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_RELEASE "${OFX_BUNDLE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_RELEASE "${OFX_BUNDLE_BIN_DIR}"
-    LIBRARY_OUTPUT_DIRECTORY_DEBUG "${OFX_BUNDLE_BIN_DIR}"
-    RUNTIME_OUTPUT_DIRECTORY_DEBUG "${OFX_BUNDLE_BIN_DIR}"
-)
+    set_target_properties(${TARGET_NAME} PROPERTIES
+        OUTPUT_NAME "${BUNDLE_NAME}"
+        PREFIX ""
+        SUFFIX ".ofx"
+        CXX_VISIBILITY_PRESET hidden
+        VISIBILITY_INLINES_HIDDEN YES
+        LIBRARY_OUTPUT_DIRECTORY "${OFX_BUNDLE_BIN_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY "${OFX_BUNDLE_BIN_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY_RELEASE "${OFX_BUNDLE_BIN_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_RELEASE "${OFX_BUNDLE_BIN_DIR}"
+        LIBRARY_OUTPUT_DIRECTORY_DEBUG "${OFX_BUNDLE_BIN_DIR}"
+        RUNTIME_OUTPUT_DIRECTORY_DEBUG "${OFX_BUNDLE_BIN_DIR}"
+    )
+endfunction()
+
+add_hdrgm_ofx_target(HDRGainMapExporter HDRGainMapExporter 0)
+add_hdrgm_ofx_target(HDRGainMapExporter_ZH HDRGainMapExporter_ZH 1)
 
 # -----------------------------------------------------------------------------
 # Standalone Verification Test CLI
@@ -248,5 +269,6 @@ if(HDRGM_BUILD_TESTS)
     target_link_libraries(test_pipeline PRIVATE hdrgm_core)
     if(MSVC)
         target_compile_definitions(test_pipeline PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
+        target_compile_options(test_pipeline PRIVATE /utf-8)
     endif()
 endif()

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "color_pipeline.h"
+#include "i18n.h"
 
 #include <memory>
 #include <mutex>
@@ -56,7 +57,7 @@ private:
     mutable std::mutex mutex_;
     std::shared_ptr<CapturedFrame> hdr_;
     std::shared_ptr<CapturedFrame> sdr_;
-    std::string lastStatus_ = "Idle";
+    std::string lastStatus_ = i18n::kStatusIdle;
     std::string lastFile_;
 };
 

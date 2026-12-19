@@ -1,4 +1,5 @@
 #include "file_dialog.h"
+#include "i18n.h"
 
 #ifdef _WIN32
 
@@ -51,7 +52,7 @@ bool pickFolderDialog(const std::string& initialFolderUtf8, std::string& outFold
         if (SUCCEEDED(dialog->GetOptions(&options))) {
             dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
         }
-        dialog->SetTitle(L"Select GainMap JPEG Output Folder");
+        dialog->SetTitle(i18n::kDialogTitleWide);
 
         if (!initialFolderUtf8.empty()) {
             const std::wstring initW = utf8ToWide(initialFolderUtf8);

@@ -1,0 +1,159 @@
+# HDR GainMap 导出器（DaVinci Resolve OpenFX 插件）
+
+[English](README.md) | 简体中文
+
+跨平台（**Windows + macOS**）的 DaVinci Resolve OpenFX（OFX）插件（兼容**免费版**与 **Studio 版**），可直接在达芬奇中采集时间线分辨率的 32-bit float HDR（以及可选手动调色 SDR）图像，并将结果编码导出为 **ISO 21496-1 / Google Ultra HDR GainMap JPEG** 文件——无需外部帧服务器、无需 Python 运行环境、无需中间临时文件。
+
+单一代码库一次构建即可同时产出**英文版**与**简体中文版**两个独立插件包，拥有各自的 OFX Identifier，支持在达芬奇中按需单装或**同时安装并存**：
+- **英文版**：`HDRGainMapExporter.ofx.bundle`（`com.hdrgm.GainMapExporter` → *HDR GainMap Exporter*）
+- **简体中文版**：`HDRGainMapExporter_ZH.ofx.bundle`（`com.hdrgm.GainMapExporter.zh` → *HDR GainMap 导出器*）
+
+## 核心特性
+
+- **正常回放零开销**：空闲时通过 OpenFX `isIdentity()` 直接透传，正常回放与调色期间不发生任何 GPU↔CPU 数据拷贝，仅在主动点击采集或导出的单帧上读取像素数据。
+- **纯 C++17 色彩管线**（零 OpenColorIO / Python 依赖）：
+  - **HDR 输入**：支持 `BT.2020 PQ`（经 **ACES 1.3 色域压缩** 或 **直接裁切 (Clip)** 映射至 Display P3 PQ）以及 `Display P3 PQ`（直通）。
+  - **模式 1 — `仅 HDR（自动生成 SDR）`**：采用最大通道保色相色调映射自动生成 Display P3 纯 γ2.2 SDR 底图，支持 **`RCM DRT`**（默认）、`Reinhard`、`Clip`，并提供 `SDR 映射白点`、`RCM 适应亮度`、`黑白 SDR 底图` 与 `单通道亮度 GainMap` 选项。
+  - **模式 2 — `手动 HDR + SDR`**：
+    - **双输入端口连线**（调色页面节点图）：将 SDR 分支接入节点的可选绿色输入端口 `SDR Input`，点击 **导出 GainMap JPG** 即可一键导出。
+    - **单输入两步采集**（时间线节点 / Multi Master / 调色版本切换工作流）：在 HDR 视图下点击 **采集 HDR**，切换到 SDR 视图后点击 **采集 SDR**，再点击 **导出 GainMap JPG**（或勾选 **采集 SDR 后自动导出**）。采集帧保存在进程级线程安全缓存中，切换调色版本或 Multi Master 视图不会丢失已采集的槽位。
+    - 手动 SDR 输入支持 `Display P3 (G2.2)`、`Rec.709 (G2.4)`、`sRGB (G2.2)`（均为纯幂次 Gamma 曲线，自动映射至 Display P3 纯 γ2.2）。
+- **独立只读“状态”分栏与自动刷新**：通过 **状态** 分栏下的 4 个静态只读标签（`当前状态`、`最近文件`、`HDR 缓存`、`SDR 缓存`）实时展示进度与结果，采集或导出完成后自动刷新所有存活插件实例，无需手动刷新。
+- **全静态链接、零外部运行依赖**：将内置定制版 `libultrahdr`（纯 γ2.2 `srgbOetf`/`srgbInvOetf`、`uhdr_enc_set_force_rgb_gainmap_metadata`、`UHDR_WRITE_XMP`、`UHDR_WRITE_ISO`，采用 API-1 编码路径且 HDR/SDR 均以 Display P3 编码、`use_base_cg=true`）与静态 `libjpeg-turbo` 直接静态链接进每个 `.ofx` 二进制并隐藏内部符号（仅导出 `OfxGetNumberOfPlugins` 与 `OfxGetPlugin`）。
+- **缩略图过滤与代理分辨率保护**：自动忽略达芬奇调色页面的节点/画廊小缩略图渲染，并在未开启 `允许代理分辨率` 时自动拦截一半/四分之一 `时间线代理分辨率` 下的误采集。
+
+## 在 DaVinci Resolve 中使用
+
+1. 安装 `HDRGainMapExporter_ZH.ofx.bundle`（中文版）、`HDRGainMapExporter.ofx.bundle`（英文版），或同时安装两个包，然后重启 DaVinci Resolve。
+2. 进入 **调色（Color）** 页面，切换到 **时间线（Timeline）** 节点图（或片段节点），从特效库拖入 **OpenFX → HDR GainMap → HDR GainMap 导出器**。
+3. 确认顶部菜单 **播放 → 时间线代理分辨率** 已设为 **完整（Full）**，以保证按完整时间线分辨率采集。
+4. 通过 **选择目录...** 指定 **输出目录**（默认为 `桌面/HDRGainMap_Exports`），并选择 **工作模式**：
+   - **仅 HDR（自动生成 SDR）**：将播放头停在目标帧，确认 **输入色彩空间** 与 **自动 SDR 色调映射** 参数，点击 **导出 GainMap JPG**。
+   - **手动 HDR + SDR**：
+     - *双分支节点图*：将 SDR 分支连到节点的 `SDR Input` 端口，设好 `SDR 输入空间`，点击 **导出 GainMap JPG**。
+     - *调色版本 / Multi Master / 节点开关切换*：显示 HDR → **采集 HDR** → 切换至 SDR → **采集 SDR** → **导出 GainMap JPG**（或勾选 **采集 SDR 后自动导出**）。
+5. 采集与导出完成后，**状态** 分栏会自动刷新已保存分辨率、文件大小、耗时与文件名；点击 **打开输出目录** 可直接在资源管理器 / 访达中查看导出的 `.uhdr.jpg` 文件。
+
+## 参数说明
+
+### 顶部操作区
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **工作模式** | `仅 HDR（自动生成 SDR）` | 选择自动生成 SDR，或手动采集 / 双输入端口模式。 |
+| **采集 HDR** | 按钮 | 将当前画面采集至 HDR 内存缓存槽（`手动 HDR + SDR` 模式）。 |
+| **采集 SDR** | 按钮 | 将当前画面采集至 SDR 内存缓存槽（`手动 HDR + SDR` 模式）。 |
+| **导出 GainMap JPG** | 按钮 | 编码并写出 ISO 21496-1 / Ultra HDR GainMap JPEG 文件。 |
+| **采集 SDR 后自动导出** | `关闭` | 当 HDR 缓存已有图像时，点击 **采集 SDR** 后立即自动导出。 |
+| **清空缓存** | 按钮 | 释放内存中已缓存的 HDR 与 SDR 帧。 |
+
+### 状态（只读分栏）
+
+| 标签 | 说明 |
+| :--- | :--- |
+| **当前状态** | 当前采集/导出状态、保存结果（分辨率、文件大小、耗时）或错误信息。 |
+| **最近文件** | 最近一次导出的 `.uhdr.jpg` 文件名（尚未导出时为 `-`）。 |
+| **HDR 缓存** | 已缓存 HDR 帧的分辨率与帧号（未采集时为 `空`）。 |
+| **SDR 缓存** | 已缓存 SDR 帧的分辨率与帧号（未采集时为 `空`）。 |
+
+### 输出设置
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **输出目录** | `桌面/HDRGainMap_Exports` | 导出目标文件夹（完整支持 UTF-8 / 中文路径）。 |
+| **选择目录...** | 按钮 | 调用系统原生文件夹选择框（`IFileOpenDialog` / `NSOpenPanel`）。 |
+| **打开输出目录** | 按钮 | 在资源管理器 / 访达中打开输出目录（若不存在则自动创建）。 |
+| **文件名前缀** | `GainMap` | 导出文件的基础前缀，输出扩展名固定为 `.uhdr.jpg`。 |
+| **附加时间戳与帧号** | `开启` | 自动附加 `_YYYYMMDD_HHMMSS_f<帧号>`，防止覆盖历史导出。 |
+| **允许代理分辨率** | `关闭` | 关闭时（推荐），若时间线代理分辨率设为一半或四分之一会拦截采集。 |
+
+### 输入色彩空间
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **HDR 输入空间** | `BT.2020 PQ` | 进入本节点的 HDR 信号空间：`BT.2020 PQ` 或 `Display P3 PQ`。 |
+| **BT.2020 -> P3 色域映射** | `ACES 1.3 压缩` | `BT.2020 PQ` 映射到 Display P3 PQ 的方式：`ACES 1.3 压缩` 或 `直接裁切 (Clip)`。 |
+| **SDR 输入空间** | `Display P3 (G2.2)` | 手动 SDR 画面空间：`Display P3 (G2.2)`、`Rec.709 (G2.4)` 或 `sRGB (G2.2)`（纯幂次 Gamma）。 |
+
+### 自动 SDR 色调映射
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **色调映射算法** | `RCM DRT` | 最大通道保色相曲线：`RCM DRT`、`Reinhard` 或 `Clip`。 |
+| **SDR 映射白点 (nits)** | `120` | 自动 SDR 底图色调映射目标白点（10–1000 nit）；不影响 `libultrahdr` 203 nit SDR 基准。 |
+| **RCM 适应亮度 (nits)** | `9.0` | `RCM DRT` 使用的中灰锚点适应亮度（0.01–30 nit）。 |
+| **黑白 SDR 底图** | `关闭` | 按 BT.709 线性亮度将自动 SDR 底图去色为黑白，同时保留彩色 HDR；开启后自动关闭 `单通道亮度 GainMap` 并开启 `强制 RGB 元数据`。 |
+
+### UltraHDR 编码选项（默认折叠）
+
+| 参数 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **JPEG 质量** | `95` | SDR 底图与 GainMap 的 JPEG 压缩质量（0–100）。 |
+| **目标峰值亮度 (nits)** | `1000` | 目标 HDR 显示峰值亮度（203–10000 nit），同时作为 `RCM DRT` 的最大输入亮度。 |
+| **GainMap 缩放倍数** | `1` | GainMap 降采样倍数（`1` = 原始分辨率，`2` = 宽高减半，最高 `128`）。 |
+| **GainMap 编码 Gamma** | `1.0` | 应用于 GainMap 图像的编码 Gamma（0.1–10.0）。 |
+| **单通道亮度 GainMap** | `关闭` | 输出单通道灰度 GainMap 以获取最广解码兼容性；与 `黑白 SDR 底图` 及 `强制 RGB 元数据` 互斥。 |
+| **强制 RGB 元数据** | `关闭` | 即使各通道统计退化为一致，也强制写入三通道 ISO 21496-1 元数据。 |
+
+## 编译指南
+
+### Windows (x64)
+
+环境要求：Visual Studio 2022 / 2026 Community（MSVC x64 + CMake + Ninja）。仓库已在 `third_party/prebuilt/win64/` 预置静态 `libjpeg-turbo`（`jpeg-static.lib`），也可通过第 1 个参数传入自定义目录（如 `C:\msvcinstalls`）。
+
+```cmd
+scripts\build_windows.bat
+```
+
+一次构建同时产出两个插件包：
+- 英文版：`build-win64\HDRGainMapExporter.ofx.bundle`
+- 简体中文版：`build-win64\HDRGainMapExporter_ZH.ofx.bundle`
+
+将其中任意一个（或两个全部）`.ofx.bundle` 目录复制到以下位置即可供 DaVinci Resolve 加载：
+```
+C:\Program Files\Common Files\OFX\Plugins\
+```
+
+### macOS（Apple Silicon / Intel）
+
+环境要求：Xcode Command Line Tools、`cmake`（`brew install cmake`）、可选 `ninja`，以及静态 `libjpeg-turbo`（自动搜索 `~/uhdr-deps/lib`、`/opt/homebrew/opt/jpeg-turbo/lib`、`/usr/local/opt/jpeg-turbo/lib`，或作为第 1 个参数传入）。
+
+```bash
+bash scripts/build_macos.sh
+```
+
+一次构建同时产出两个插件包：
+- 英文版：`build-macos/HDRGainMapExporter.ofx.bundle`
+- 简体中文版：`build-macos/HDRGainMapExporter_ZH.ofx.bundle`
+
+安装其中一个或同时安装两个到 DaVinci Resolve：
+```bash
+sudo cp -R build-macos/HDRGainMapExporter.ofx.bundle /Library/OFX/Plugins/
+sudo cp -R build-macos/HDRGainMapExporter_ZH.ofx.bundle /Library/OFX/Plugins/
+```
+
+### 独立 C++ 自测程序
+
+两个平台的编译脚本均会自动构建并运行 `test_pipeline`，验证 ST.2084 PQ 往返精度、OFX 垂直翻转以及所有自动/手动 SDR 路径的 Ultra HDR 编码有效性。也可手动运行：
+
+```cmd
+build-win64\test_pipeline.exe
+```
+
+## 项目结构
+
+- `src/i18n.h`：编译期中/英双语字符串表与独立插件标识符定义（`HDRGM_LANG_ZH=0|1`）。
+- `src/plugin.h`、`src/plugin.cpp`：OpenFX 插件入口、参数界面、`isIdentity()` 透传、缩略图/代理保护与全实例状态同步。
+- `src/color_pipeline.h`、`src/color_pipeline.cpp`：多线程 C++17 色彩管线（PQ EOTF/OETF、Bradford 色适应矩阵、ACES 1.3 RGC、`RCM DRT` / `Reinhard` / `Clip`、RGBA1010102 与 RGBA8888 打包）。
+- `src/uhdr_exporter.h`、`src/uhdr_exporter.cpp`：API-1 `libultrahdr` 编码封装与 UTF-8 文件写入。
+- `src/frame_cache.h`、`src/frame_cache.cpp`：进程级线程安全 HDR/SDR 单帧缓存与原子 `StatusSnapshot`。
+- `src/file_dialog*`：Windows（`IFileOpenDialog` / `ShellExecuteW`）与 macOS（`NSOpenPanel` / `NSWorkspace`）原生文件夹选择与定位。
+- `src/main_thread_dispatch*`：跨平台主界面线程派发器（Windows `HWND_MESSAGE`、macOS GCD 主队列）。
+- `third_party/`：内置定制版 `libultrahdr`、OpenFX 1.4 C++ Support 库及 Windows 静态 `libjpeg-turbo`。
+- `tests/test_pipeline.cpp`：独立 C++ 自测与 raw float32 命令行编码验证工具。
+
+## 适用范围与限制
+
+- **单帧导出**：当前版本聚焦于当前播放头位置的单帧采集与导出（批量多帧导出留待后续版本）。
+- **色彩管理**：不依赖项目级 Resolve Color Management（RCM）或输出缩放，请确保进入本 OFX 节点的画面与所选的 `HDR 输入空间` / `SDR 输入空间` 一致。
+- **元数据与编码规范**：HDR 与 SDR 双版本均以 Display P3 编码（`use_base_cg=true`），经 `libultrahdr` API-1 同时写入 ISO 21496-1 与 `hdrgm:` XMP 元数据。

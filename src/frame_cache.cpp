@@ -23,7 +23,7 @@ void FrameCache::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     hdr_.reset();
     sdr_.reset();
-    lastStatus_ = "Cache cleared";
+    lastStatus_ = i18n::kStatusCacheCleared;
     lastFile_.clear();
 }
 
@@ -60,23 +60,25 @@ std::string FrameCache::getLastFile() const {
 StatusSnapshot FrameCache::getStatusSnapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     StatusSnapshot snap;
-    snap.state = lastStatus_.empty() ? "Idle" : lastStatus_;
+    snap.state = lastStatus_.empty() ? i18n::kStatusIdle : lastStatus_;
     snap.lastFile = lastFile_.empty() ? "-" : lastFile_;
 
     if (hdr_ && hdr_->valid()) {
         std::ostringstream oss;
-        oss << hdr_->width << "x" << hdr_->height << " (f" << static_cast<long long>(hdr_->time) << ")";
+        oss << hdr_->width << "x" << hdr_->height
+            << i18n::kFramePrefix << static_cast<long long>(hdr_->time) << i18n::kFrameSuffix;
         snap.hdrSlot = oss.str();
     } else {
-        snap.hdrSlot = "Empty";
+        snap.hdrSlot = i18n::kStatusEmpty;
     }
 
     if (sdr_ && sdr_->valid()) {
         std::ostringstream oss;
-        oss << sdr_->width << "x" << sdr_->height << " (f" << static_cast<long long>(sdr_->time) << ")";
+        oss << sdr_->width << "x" << sdr_->height
+            << i18n::kFramePrefix << static_cast<long long>(sdr_->time) << i18n::kFrameSuffix;
         snap.sdrSlot = oss.str();
     } else {
-        snap.sdrSlot = "Empty";
+        snap.sdrSlot = i18n::kStatusEmpty;
     }
 
     return snap;
@@ -85,11 +87,12 @@ StatusSnapshot FrameCache::getStatusSnapshot() const {
 std::string FrameCache::formatSlotSummary() const {
     const StatusSnapshot snap = getStatusSnapshot();
     std::ostringstream oss;
-    oss << "State: " << snap.state << "\n";
+    oss << i18n::kLabelStatusState << ": " << snap.state << "\n";
     if (snap.lastFile != "-") {
-        oss << "File: " << snap.lastFile << "\n";
+        oss << i18n::kLabelStatusFile << ": " << snap.lastFile << "\n";
     }
-    oss << "HDR: " << snap.hdrSlot << "\nSDR: " << snap.sdrSlot;
+    oss << i18n::kLabelStatusHdr << ": " << snap.hdrSlot << "\n"
+        << i18n::kLabelStatusSdr << ": " << snap.sdrSlot;
     return oss.str();
 }
 

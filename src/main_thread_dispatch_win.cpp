@@ -1,4 +1,5 @@
 #include "main_thread_dispatch.h"
+#include "i18n.h"
 
 #ifdef _WIN32
 
@@ -15,7 +16,7 @@ namespace hdrgm {
 namespace {
 
 constexpr UINT kMsgRunTasks = WM_APP + 0x42;
-constexpr const wchar_t* kMsgWindowClass = L"HDRGainMapExporterOFX_MainThreadDispatch";
+constexpr const wchar_t* kMsgWindowClass = i18n::kDispatchWindowClass;
 
 std::mutex gMutex;
 std::deque<std::function<void()>> gQueue;

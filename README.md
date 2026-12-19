@@ -1,6 +1,12 @@
 # HDR GainMap Exporter (DaVinci Resolve OpenFX Plugin)
 
+English | [简体中文](README_zh.md)
+
 Cross-platform (**Windows + macOS**) OpenFX (OFX) plugin for DaVinci Resolve (works on both **Free** and **Studio**) that captures timeline-resolution 32-bit float HDR (and optional manually graded SDR) frames and exports **ISO 21496-1 / Google Ultra HDR GainMap JPEGs** directly to disk—no external frame server, no Python runtime, and no temporary intermediate files.
+
+A single build produces **both English and Simplified Chinese bundles** with distinct plugin identifiers so you can install either one—or both side-by-side—in DaVinci Resolve:
+- **English**: `HDRGainMapExporter.ofx.bundle` (`com.hdrgm.GainMapExporter` → *HDR GainMap Exporter*)
+- **Simplified Chinese**: `HDRGainMapExporter_ZH.ofx.bundle` (`com.hdrgm.GainMapExporter.zh` → *HDR GainMap 导出器*)
 
 ## Features
 
@@ -13,12 +19,12 @@ Cross-platform (**Windows + macOS**) OpenFX (OFX) plugin for DaVinci Resolve (wo
     - **Single-input two-step capture** (Timeline Node / Multi Master / Grade Version workflows): view HDR → click **Capture HDR**, switch to SDR → click **Capture SDR** → click **Export GainMap JPG** (or enable **Auto Export After Capture SDR**). Captured frames live in a process-wide thread-safe cache so switching Grade Versions or Multi Master views does not lose them.
     - Supports `Display P3 (G2.2)`, `Rec.709 (G2.4)`, and `sRGB (G2.2)` manual SDR inputs (pure power gamma curves, automatically mapped to Display P3 pure γ2.2).
 - **Grouped read-only Status panel with automatic refresh**: Displays `State`, `Last File`, `HDR Slot`, and `SDR Slot` as four static labels inside a dedicated **Status** section and refreshes automatically across live plugin instances as soon as capture or export completes.
-- **Self-contained static linkage**: Statically links the vendored patched `libultrahdr` (pure γ2.2 `srgbOetf`/`srgbInvOetf`, `uhdr_enc_set_force_rgb_gainmap_metadata`, `UHDR_WRITE_XMP`, `UHDR_WRITE_ISO`, API-1 encoding path with Display P3 base & alternate renditions, `use_base_cg=true`) and static `libjpeg-turbo` directly into `HDRGainMapExporter.ofx` with hidden internal symbols (only `OfxGetNumberOfPlugins` and `OfxGetPlugin` are exported).
+- **Self-contained static linkage**: Statically links the vendored patched `libultrahdr` (pure γ2.2 `srgbOetf`/`srgbInvOetf`, `uhdr_enc_set_force_rgb_gainmap_metadata`, `UHDR_WRITE_XMP`, `UHDR_WRITE_ISO`, API-1 encoding path with Display P3 base & alternate renditions, `use_base_cg=true`) and static `libjpeg-turbo` directly into each `.ofx` binary with hidden internal symbols (only `OfxGetNumberOfPlugins` and `OfxGetPlugin` are exported).
 - **Thumbnail & Proxy protection**: Automatically ignores DaVinci Resolve's small Color-page thumbnail renders and blocks accidental Half/Quarter `Timeline Proxy Resolution` captures unless `Allow Proxy Resolution` is enabled.
 
 ## Usage in DaVinci Resolve
 
-1. Install the `.ofx.bundle` and restart DaVinci Resolve.
+1. Install `HDRGainMapExporter.ofx.bundle` (English), `HDRGainMapExporter_ZH.ofx.bundle` (Chinese), or both, then restart DaVinci Resolve.
 2. On the **Color** page, switch to the **Timeline** node graph (or a Clip node) and drag **OpenFX → HDR GainMap → HDR GainMap Exporter** onto a node.
 3. Ensure **Playback → Timeline Proxy Resolution** is set to **Full** for full timeline-resolution capture.
 4. Choose your **Output Folder** (via **Browse Folder...**; defaults to `Desktop/HDRGainMap_Exports`) and **Mode**:
@@ -99,12 +105,13 @@ Prerequisites: Visual Studio 2022 / 2026 Community (MSVC x64 + CMake + Ninja). S
 scripts\build_windows.bat
 ```
 
-Output bundle:
-`build-win64\HDRGainMapExporter.ofx.bundle`
+Output bundles (built together in one pass):
+- English: `build-win64\HDRGainMapExporter.ofx.bundle`
+- Simplified Chinese: `build-win64\HDRGainMapExporter_ZH.ofx.bundle`
 
-Install for DaVinci Resolve by copying the entire `.ofx.bundle` folder to:
+Install for DaVinci Resolve by copying either or both `.ofx.bundle` folders into:
 ```
-C:\Program Files\Common Files\OFX\Plugins\HDRGainMapExporter.ofx.bundle
+C:\Program Files\Common Files\OFX\Plugins\
 ```
 
 ### macOS (Apple Silicon / Intel)
@@ -115,12 +122,14 @@ Prerequisites: Xcode Command Line Tools, `cmake` (`brew install cmake`), optiona
 bash scripts/build_macos.sh
 ```
 
-Output bundle:
-`build-macos/HDRGainMapExporter.ofx.bundle`
+Output bundles (built together in one pass):
+- English: `build-macos/HDRGainMapExporter.ofx.bundle`
+- Simplified Chinese: `build-macos/HDRGainMapExporter_ZH.ofx.bundle`
 
-Install for DaVinci Resolve:
+Install either or both bundles for DaVinci Resolve:
 ```bash
 sudo cp -R build-macos/HDRGainMapExporter.ofx.bundle /Library/OFX/Plugins/
+sudo cp -R build-macos/HDRGainMapExporter_ZH.ofx.bundle /Library/OFX/Plugins/
 ```
 
 ### Standalone Self-Tests
@@ -133,6 +142,7 @@ build-win64\test_pipeline.exe
 
 ## Project Structure
 
+- `src/i18n.h`: Compile-time English / Simplified Chinese string table and distinct plugin identifiers (`HDRGM_LANG_ZH=0|1`).
 - `src/plugin.h`, `src/plugin.cpp`: OpenFX plugin entry, UI parameters, `isIdentity()` passthrough, thumbnail/proxy guards, and live-instance status sync.
 - `src/color_pipeline.h`, `src/color_pipeline.cpp`: Multi-threaded C++17 color math (PQ EOTF/OETF, Bradford CAT matrices, ACES 1.3 RGC, `RCM DRT` / `Reinhard` / `Clip`, RGBA1010102 & RGBA8888 packing).
 - `src/uhdr_exporter.h`, `src/uhdr_exporter.cpp`: API-1 `libultrahdr` encoder wrapper and UTF-8 file writer.

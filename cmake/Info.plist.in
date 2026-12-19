@@ -3,15 +3,15 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key>
-    <string>en</string>
+    <string>@HDRGM_BUNDLE_REGION@</string>
     <key>CFBundleExecutable</key>
-    <string>HDRGainMapExporter.ofx</string>
+    <string>@HDRGM_BUNDLE_EXECUTABLE@</string>
     <key>CFBundleIdentifier</key>
-    <string>com.hdrgm.GainMapExporter</string>
+    <string>@HDRGM_BUNDLE_IDENTIFIER@</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>HDRGainMapExporter</string>
+    <string>@HDRGM_BUNDLE_NAME@</string>
     <key>CFBundlePackageType</key>
     <string>BNDL</string>
     <key>CFBundleShortVersionString</key>
