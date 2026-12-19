@@ -25,7 +25,7 @@ constexpr const char* kPluginDescription = HDRGM_TR(
 constexpr const char* kLabelMode = HDRGM_TR("Mode", "工作模式");
 constexpr const char* kHintMode = HDRGM_TR(
     "HDR Only generates SDR automatically via tone mapping. Manual HDR + SDR uses either the optional SDR Input clip or the Capture HDR / Capture SDR buttons.",
-    "“仅 HDR”通过色调映射自动生成 SDR 底图；“手动 HDR + SDR”支持节点双输入端口连线，或使用“采集 HDR / 采集 SDR”按钮分步采集。");
+    "“仅 HDR”通过影调映射自动生成 SDR 底图；“手动 HDR + SDR”支持节点双输入端口连线，或使用“采集 HDR / 采集 SDR”按钮分步采集。");
 constexpr const char* kOptModeAutoSdr = HDRGM_TR("HDR Only (Auto SDR)", "仅 HDR（自动生成 SDR）");
 constexpr const char* kOptModeManual = HDRGM_TR("Manual HDR + SDR", "手动 HDR + SDR");
 
@@ -147,29 +147,29 @@ constexpr const char* kHintSdrInputSpace = HDRGM_TR(
     "手动采集或双输入 SDR 画面使用的色域与纯幂次 Gamma（将自动转换至 Display P3 G2.2）。");
 
 // Auto SDR Tone Mapping group
-constexpr const char* kGroupToneMap = HDRGM_TR("Auto SDR Tone Mapping", "自动 SDR 色调映射");
-constexpr const char* kShortGroupToneMap = HDRGM_TR("Tone Mapping", "色调映射");
+constexpr const char* kGroupToneMap = HDRGM_TR("Auto SDR Tone Mapping", "自动 SDR 影调映射");
+constexpr const char* kShortGroupToneMap = HDRGM_TR("Tone Mapping", "影调映射");
 
-constexpr const char* kLabelToneMap = HDRGM_TR("Tone Mapping", "色调映射算法");
-constexpr const char* kShortToneMap = HDRGM_TR("Tone Map", "色调映射");
-constexpr const char* kLongToneMap = HDRGM_TR("SDR Tone Mapping Curve", "SDR 色调映射曲线");
+constexpr const char* kLabelToneMap = HDRGM_TR("Tone Mapping", "影调映射算法");
+constexpr const char* kShortToneMap = HDRGM_TR("Tone Map", "影调映射");
+constexpr const char* kLongToneMap = HDRGM_TR("SDR Tone Mapping Curve", "SDR 影调映射曲线");
 constexpr const char* kHintToneMap = HDRGM_TR(
     "Max-channel hue-preserving tone curve for Auto SDR generation.",
-    "用于自动生成 SDR 底图的最大通道保色相色调映射曲线。");
+    "用于自动生成 SDR 底图的最大通道保色相影调映射曲线。");
 
 constexpr const char* kLabelSdrTmWhite = HDRGM_TR("SDR TM White (nits)", "SDR 映射白点 (nits)");
 constexpr const char* kShortSdrTmWhite = HDRGM_TR("SDR White", "SDR 白点");
-constexpr const char* kLongSdrTmWhite = HDRGM_TR("SDR Tone-Map White Point (nits)", "SDR 色调映射白点 (nits)");
+constexpr const char* kLongSdrTmWhite = HDRGM_TR("SDR Tone-Map White Point (nits)", "SDR 影调映射白点 (nits)");
 constexpr const char* kHintSdrTmWhite = HDRGM_TR(
     "Target white level for the Auto SDR base tone map (default 120 nit). Does not alter libultrahdr's 203 nit gain map math.",
-    "自动 SDR 底图色调映射的目标白点亮度（默认 120 nit），不改变 libultrahdr 203 nit GainMap 基准。");
+    "自动 SDR 底图影调映射的目标白点亮度（默认 120 nit），不改变 libultrahdr 203 nit GainMap 基准。");
 
 constexpr const char* kLabelRcmAdaptation = HDRGM_TR("RCM Adaptation (nits)", "RCM 适应亮度 (nits)");
 constexpr const char* kShortRcmAdaptation = HDRGM_TR("Adaptation", "适应亮度");
 constexpr const char* kLongRcmAdaptation = HDRGM_TR("RCM DRT Mid-Anchor Adaptation (nits)", "RCM DRT 中灰锚点适应亮度 (nits)");
 constexpr const char* kHintRcmAdaptation = HDRGM_TR(
     "Mid-anchor level in nits for RCM DRT tone mapping (0.01..30, default 9.0).",
-    "RCM DRT 色调映射的中灰锚点亮度（0.01..30 nit，默认 9.0）。");
+    "RCM DRT 影调映射的中灰锚点亮度（0.01..30 nit，默认 9.0）。");
 
 constexpr const char* kLabelBwSdr = HDRGM_TR("B&W SDR Base", "黑白 SDR 底图");
 constexpr const char* kShortBwSdr = HDRGM_TR("B&W SDR", "黑白 SDR");

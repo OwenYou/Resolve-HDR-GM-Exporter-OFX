@@ -13,7 +13,7 @@
 - **正常回放零开销**：空闲时通过 OpenFX `isIdentity()` 直接透传，正常回放与调色期间不发生任何 GPU↔CPU 数据拷贝，仅在主动点击采集或导出的单帧上读取像素数据。
 - **纯 C++17 色彩管线**（零 OpenColorIO / Python 依赖）：
   - **HDR 输入**：支持 `BT.2020 PQ`（经 **ACES 1.3 色域压缩** 或 **直接裁切 (Clip)** 映射至 Display P3 PQ）以及 `Display P3 PQ`（直通）。
-  - **模式 1 — `仅 HDR（自动生成 SDR）`**：采用最大通道保色相色调映射自动生成 Display P3 纯 γ2.2 SDR 底图，支持 **`RCM DRT`**（默认）、`Reinhard`、`Clip`，并提供 `SDR 映射白点`、`RCM 适应亮度`、`黑白 SDR 底图` 与 `单通道亮度 GainMap` 选项。
+  - **模式 1 — `仅 HDR（自动生成 SDR）`**：采用最大通道保色相影调映射自动生成 Display P3 纯 γ2.2 SDR 底图，支持 **`RCM DRT`**（默认）、`Reinhard`、`Clip`，并提供 `SDR 映射白点`、`RCM 适应亮度`、`黑白 SDR 底图` 与 `单通道亮度 GainMap` 选项。
   - **模式 2 — `手动 HDR + SDR`**：
     - **双输入端口连线**（调色页面节点图）：将 SDR 分支接入节点的可选绿色输入端口 `SDR Input`，点击 **导出 GainMap JPG** 即可一键导出。
     - **单输入两步采集**（时间线节点 / Multi Master / 调色版本切换工作流）：在 HDR 视图下点击 **采集 HDR**，切换到 SDR 视图后点击 **采集 SDR**，再点击 **导出 GainMap JPG**（或勾选 **采集 SDR 后自动导出**）。采集帧保存在进程级线程安全缓存中，切换调色版本或 Multi Master 视图不会丢失已采集的槽位。
@@ -28,7 +28,7 @@
 2. 进入 **调色（Color）** 页面，切换到 **时间线（Timeline）** 节点图（或片段节点），从特效库拖入 **OpenFX → HDR GainMap → HDR GainMap 导出器**。
 3. 确认顶部菜单 **播放 → 时间线代理分辨率** 已设为 **完整（Full）**，以保证按完整时间线分辨率采集。
 4. 通过 **选择目录...** 指定 **输出目录**（默认为 `桌面/HDRGainMap_Exports`），并选择 **工作模式**：
-   - **仅 HDR（自动生成 SDR）**：将播放头停在目标帧，确认 **输入色彩空间** 与 **自动 SDR 色调映射** 参数，点击 **导出 GainMap JPG**。
+   - **仅 HDR（自动生成 SDR）**：将播放头停在目标帧，确认 **输入色彩空间** 与 **自动 SDR 影调映射** 参数，点击 **导出 GainMap JPG**。
    - **手动 HDR + SDR**：
      - *双分支节点图*：将 SDR 分支连到节点的 `SDR Input` 端口，设好 `SDR 输入空间`，点击 **导出 GainMap JPG**。
      - *调色版本 / Multi Master / 节点开关切换*：显示 HDR → **采集 HDR** → 切换至 SDR → **采集 SDR** → **导出 GainMap JPG**（或勾选 **采集 SDR 后自动导出**）。
@@ -75,12 +75,12 @@
 | **BT.2020 -> P3 色域映射** | `ACES 1.3 压缩` | `BT.2020 PQ` 映射到 Display P3 PQ 的方式：`ACES 1.3 压缩` 或 `直接裁切 (Clip)`。 |
 | **SDR 输入空间** | `Display P3 (G2.2)` | 手动 SDR 画面空间：`Display P3 (G2.2)`、`Rec.709 (G2.4)` 或 `sRGB (G2.2)`（纯幂次 Gamma）。 |
 
-### 自动 SDR 色调映射
+### 自动 SDR 影调映射
 
 | 参数 | 默认值 | 说明 |
 | :--- | :--- | :--- |
-| **色调映射算法** | `RCM DRT` | 最大通道保色相曲线：`RCM DRT`、`Reinhard` 或 `Clip`。 |
-| **SDR 映射白点 (nits)** | `120` | 自动 SDR 底图色调映射目标白点（10–1000 nit）；不影响 `libultrahdr` 203 nit SDR 基准。 |
+| **影调映射算法** | `RCM DRT` | 最大通道保色相曲线：`RCM DRT`、`Reinhard` 或 `Clip`。 |
+| **SDR 映射白点 (nits)** | `120` | 自动 SDR 底图影调映射目标白点（10–1000 nit）；不影响 `libultrahdr` 203 nit SDR 基准。 |
 | **RCM 适应亮度 (nits)** | `9.0` | `RCM DRT` 使用的中灰锚点适应亮度（0.01–30 nit）。 |
 | **黑白 SDR 底图** | `关闭` | 按 BT.709 线性亮度将自动 SDR 底图去色为黑白，同时保留彩色 HDR；开启后自动关闭 `单通道亮度 GainMap` 并开启 `强制 RGB 元数据`。 |
 
