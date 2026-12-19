@@ -84,6 +84,7 @@ bool runSelfTests() {
     };
 
     ExportConfig cfg;
+    cfg.color.toneMap = ToneMapAlgorithm::Reinhard;
     if (!verifyEncode("AutoSDR/Reinhard/ACES13", nullptr, cfg)) return false;
 
     cfg.color.gamutMapping = GamutMapping::Clip;

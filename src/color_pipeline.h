@@ -31,7 +31,7 @@ struct ColorPipelineConfig {
     HdrInputSpace hdrInputSpace = HdrInputSpace::BT2020_PQ;
     SdrInputSpace sdrInputSpace = SdrInputSpace::DisplayP3_Gamma22;
     GamutMapping gamutMapping = GamutMapping::CompressACES13;
-    ToneMapAlgorithm toneMap = ToneMapAlgorithm::Reinhard;
+    ToneMapAlgorithm toneMap = ToneMapAlgorithm::RcmDrt;
 
     float peakNits = 1000.0f;      // [203, 10000]
     float sdrTmWhiteNits = 120.0f; // > 0, default 120 (Auto SDR tone-map white only)

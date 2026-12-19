@@ -1090,7 +1090,7 @@ void GainMapExporterPluginFactory::describeInContext(
     }
     {
         BooleanParamDescriptor* p = desc.defineBooleanParam(kParamAppendTimestamp);
-        p->setLabels("Append Timestamp & Frame", "Timestamp", "Append Timestamp & Frame");
+        p->setLabels("Append Timestamp and Frame", "Timestamp", "Append Timestamp and Frame");
         p->setHint("Append _YYYYMMDD_HHMMSS_f<frame> to prevent overwriting previous exports.");
         p->setDefault(true);
         p->setAnimates(false);
@@ -1170,7 +1170,7 @@ void GainMapExporterPluginFactory::describeInContext(
         p->appendOption("Reinhard");
         p->appendOption("Clip");
         p->appendOption("RCM DRT");
-        p->setDefault(0);
+        p->setDefault(static_cast<int>(hdrgm::ToneMapAlgorithm::RcmDrt));
         p->setAnimates(false);
         p->setEvaluateOnChange(false);
         p->setParent(*tmGroup);
