@@ -10,7 +10,6 @@
 #include "ofxsMultiThread.h"
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstring>
 #include <ctime>
@@ -19,7 +18,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
-#include <thread>
+#include <vector>
 
 namespace {
 
@@ -240,6 +239,21 @@ std::shared_ptr<hdrgm::CapturedFrame> extractTopDownFrame(const OFX::Image* img,
     return frame;
 }
 
+struct LifeGuard {
+    std::mutex mutex;
+    bool alive = true;
+};
+
+class GainMapExporterPlugin;
+
+struct LiveInstanceEntry {
+    GainMapExporterPlugin* plugin = nullptr;
+    std::shared_ptr<LifeGuard> guard;
+};
+
+std::mutex gInstancesMutex;
+std::vector<LiveInstanceEntry> gLiveInstances;
+
 class GainMapExporterPlugin : public OFX::ImageEffect {
 public:
     explicit GainMapExporterPlugin(OfxImageEffectHandle handle);
@@ -253,23 +267,19 @@ public:
     void changedParam(const OFX::InstanceChangedArgs& args, const std::string& paramName) override;
     void changedClip(const OFX::InstanceChangedArgs& args, const std::string& clipName) override;
 
-private:
-    struct LifeGuard {
-        std::mutex mutex;
-        bool alive = true;
-    };
+    void refreshStatusFromMainThread();
 
+private:
     void updateParamVisibilityAndEnabled();
     void syncStatusUi(const std::string& overrideMsg = {});
-    void postStatusRefreshToMainThread();
+    static void postStatusRefreshToMainThread();
     hdrgm::ExportConfig readExportConfig(double time) const;
     void armRenderRequest(PendingRequest req);
-    void launchAsyncExport(
+    static void runExportSync(
         std::shared_ptr<const hdrgm::CapturedFrame> hdrFrame,
         std::shared_ptr<const hdrgm::CapturedFrame> sdrFrame,
         const hdrgm::ExportConfig& cfg,
         const std::string& outputPath);
-    void joinWorker();
 
     OFX::Clip* m_DstClip = nullptr;
     OFX::Clip* m_SrcClip = nullptr;
@@ -309,9 +319,6 @@ private:
     std::mutex m_RequestMutex;
     PendingRequest m_Pending;
 
-    std::mutex m_WorkerMutex;
-    std::thread m_Worker;
-    std::atomic<bool> m_ExportBusy{false};
     std::shared_ptr<LifeGuard> m_LifeGuard = std::make_shared<LifeGuard>();
 };
 
@@ -354,6 +361,11 @@ GainMapExporterPlugin::GainMapExporterPlugin(OfxImageEffectHandle handle)
 
     m_TriggerNonce = fetchIntParam(kParamTriggerNonce);
 
+    {
+        std::lock_guard<std::mutex> lock(gInstancesMutex);
+        gLiveInstances.push_back(LiveInstanceEntry{this, m_LifeGuard});
+    }
+
     updateParamVisibilityAndEnabled();
     syncStatusUi();
 }
@@ -363,13 +375,14 @@ GainMapExporterPlugin::~GainMapExporterPlugin() {
         std::lock_guard<std::mutex> lock(m_LifeGuard->mutex);
         m_LifeGuard->alive = false;
     }
-    joinWorker();
-}
-
-void GainMapExporterPlugin::joinWorker() {
-    std::lock_guard<std::mutex> lock(m_WorkerMutex);
-    if (m_Worker.joinable()) {
-        m_Worker.join();
+    {
+        std::lock_guard<std::mutex> lock(gInstancesMutex);
+        gLiveInstances.erase(
+            std::remove_if(
+                gLiveInstances.begin(),
+                gLiveInstances.end(),
+                [this](const LiveInstanceEntry& e) { return e.plugin == this; }),
+            gLiveInstances.end());
     }
 }
 
@@ -402,6 +415,22 @@ void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
     m_ForceRgbMeta->setEnabled(!monoGainmap);
 }
 
+void GainMapExporterPlugin::refreshStatusFromMainThread() {
+    if (!m_Status) return;
+    try {
+        const std::string expected = hdrgm::FrameCache::instance().formatSlotSummary();
+        std::string current;
+        m_Status->getValue(current);
+        if (current != expected) {
+            beginEditBlock("Status");
+            m_Status->setValue(expected);
+            endEditBlock();
+        }
+    } catch (...) {
+        // Never allow host parameter exceptions to escape the GUI message loop.
+    }
+}
+
 void GainMapExporterPlugin::syncStatusUi(const std::string& overrideMsg) {
     if (!m_Status) return;
     if (!overrideMsg.empty()) {
@@ -411,17 +440,24 @@ void GainMapExporterPlugin::syncStatusUi(const std::string& overrideMsg) {
 }
 
 void GainMapExporterPlugin::postStatusRefreshToMainThread() {
-    auto guard = m_LifeGuard;
-    hdrgm::postToMainThread([this, guard]() {
-        std::lock_guard<std::mutex> lock(guard->mutex);
-        if (!guard->alive || !m_Status) {
-            return;
-        }
-        const std::string expected = hdrgm::FrameCache::instance().formatSlotSummary();
-        std::string current;
-        m_Status->getValue(current);
-        if (current != expected) {
-            m_Status->setValue(expected);
+    std::vector<LiveInstanceEntry> snapshot;
+    {
+        std::lock_guard<std::mutex> lock(gInstancesMutex);
+        snapshot = gLiveInstances;
+    }
+    if (snapshot.empty()) {
+        return;
+    }
+    hdrgm::postToMainThread([snapshot = std::move(snapshot)]() {
+        for (const auto& entry : snapshot) {
+            if (!entry.plugin || !entry.guard) {
+                continue;
+            }
+            std::lock_guard<std::mutex> lock(entry.guard->mutex);
+            if (!entry.guard->alive) {
+                continue;
+            }
+            entry.plugin->refreshStatusFromMainThread();
         }
     });
 }
@@ -455,44 +491,30 @@ void GainMapExporterPlugin::armRenderRequest(PendingRequest req) {
     m_TriggerNonce->setValue(nextNonce);
 }
 
-void GainMapExporterPlugin::launchAsyncExport(
+void GainMapExporterPlugin::runExportSync(
     std::shared_ptr<const hdrgm::CapturedFrame> hdrFrame,
     std::shared_ptr<const hdrgm::CapturedFrame> sdrFrame,
     const hdrgm::ExportConfig& cfg,
     const std::string& outputPath) {
-    if (m_ExportBusy.exchange(true)) {
-        hdrgm::FrameCache::instance().setLastStatus("Export already running, please wait...");
-        return;
-    }
-
-    joinWorker();
     const std::string shortName = basenameFromPath(outputPath);
+    const float* hdrPtr = hdrFrame ? hdrFrame->rgb.data() : nullptr;
+    const float* sdrPtr = sdrFrame ? sdrFrame->rgb.data() : nullptr;
+    const int w = hdrFrame ? hdrFrame->width : 0;
+    const int h = hdrFrame ? hdrFrame->height : 0;
+
+    const hdrgm::ExportResult res =
+        hdrgm::exportUltraHdrJpegToFile(hdrPtr, sdrPtr, w, h, cfg, outputPath);
+
     hdrgm::FrameCache::instance().setLastFile(shortName);
-    hdrgm::FrameCache::instance().setLastStatus("Encoding...");
-
-    std::lock_guard<std::mutex> lock(m_WorkerMutex);
-    m_Worker = std::thread([this, hdrFrame = std::move(hdrFrame), sdrFrame = std::move(sdrFrame), cfg, outputPath, shortName]() {
-        const float* hdrPtr = hdrFrame ? hdrFrame->rgb.data() : nullptr;
-        const float* sdrPtr = sdrFrame ? sdrFrame->rgb.data() : nullptr;
-        const int w = hdrFrame ? hdrFrame->width : 0;
-        const int h = hdrFrame ? hdrFrame->height : 0;
-
-        const hdrgm::ExportResult res =
-            hdrgm::exportUltraHdrJpegToFile(hdrPtr, sdrPtr, w, h, cfg, outputPath);
-
-        if (res.ok) {
-            std::ostringstream oss;
-            oss << "Saved " << w << "x" << h << " ("
-                << std::fixed << std::setprecision(1) << (static_cast<double>(res.outputBytes) / 1024.0)
-                << " KB, " << std::setprecision(0) << res.elapsedMs << " ms)";
-            hdrgm::FrameCache::instance().setLastFile(shortName);
-            hdrgm::FrameCache::instance().setLastStatus(oss.str());
-        } else {
-            hdrgm::FrameCache::instance().setLastStatus("Error: " + res.errorMessage);
-        }
-        m_ExportBusy.store(false);
-        postStatusRefreshToMainThread();
-    });
+    if (res.ok) {
+        std::ostringstream oss;
+        oss << "Saved " << w << "x" << h << " ("
+            << std::fixed << std::setprecision(1) << (static_cast<double>(res.outputBytes) / 1024.0)
+            << " KB, " << std::setprecision(0) << res.elapsedMs << " ms)";
+        hdrgm::FrameCache::instance().setLastStatus(oss.str());
+    } else {
+        hdrgm::FrameCache::instance().setLastStatus("Error: " + res.errorMessage);
+    }
 }
 
 bool GainMapExporterPlugin::isIdentity(
@@ -602,10 +624,10 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
                         std::to_string(hdrSlot->height) + ") != SDR (" +
                         std::to_string(primaryFrame->width) + "x" +
                         std::to_string(primaryFrame->height) + ")");
-                    postStatusRefreshToMainThread();
                 } else {
-                    launchAsyncExport(hdrSlot, primaryFrame, req.exportCfg, req.outputPath);
+                    runExportSync(hdrSlot, primaryFrame, req.exportCfg, req.outputPath);
                 }
+                postStatusRefreshToMainThread();
             } else {
                 std::ostringstream oss;
                 oss << "Captured SDR (" << primaryFrame->width << "x" << primaryFrame->height << ")";
@@ -615,7 +637,8 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
             break;
         }
         case PendingOp::ExportAutoSdr: {
-            launchAsyncExport(primaryFrame, nullptr, req.exportCfg, req.outputPath);
+            runExportSync(primaryFrame, nullptr, req.exportCfg, req.outputPath);
+            postStatusRefreshToMainThread();
             break;
         }
         case PendingOp::ExportDualWire: {
@@ -637,7 +660,8 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
                 postStatusRefreshToMainThread();
                 return;
             }
-            launchAsyncExport(primaryFrame, sdrFrame, req.exportCfg, req.outputPath);
+            runExportSync(primaryFrame, sdrFrame, req.exportCfg, req.outputPath);
+            postStatusRefreshToMainThread();
             break;
         }
         case PendingOp::None:
@@ -817,8 +841,9 @@ void GainMapExporterPlugin::changedParam(
             return;
         }
 
-        launchAsyncExport(hdrSlot, sdrSlot, cfg, outputPath);
+        runExportSync(hdrSlot, sdrSlot, cfg, outputPath);
         syncStatusUi();
+        postStatusRefreshToMainThread();
         return;
     }
 }
@@ -931,6 +956,7 @@ void GainMapExporterPluginFactory::describeInContext(
         p->setDefault("State: Idle\nHDR: Empty\nSDR: Empty");
         p->setAnimates(false);
         p->setIsPersistant(false);
+        p->setCanUndo(false);
         p->setEvaluateOnChange(false);
         page->addChild(*p);
     }
@@ -1190,6 +1216,8 @@ void GainMapExporterPluginFactory::describeInContext(
         p->setDefault(0);
         p->setRange(0, 0x7FFFFFFF);
         p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
         p->setIsSecret(true);
         p->setEvaluateOnChange(true);
         page->addChild(*p);
