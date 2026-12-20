@@ -80,6 +80,23 @@ constexpr const char* kHintStatusSdr = HDRGM_TR(
     "Resolution and frame index of the cached SDR slot.",
     "已缓存 SDR 帧的分辨率与帧号。");
 
+// Preview controls in Status group (English only until feature set is finalized)
+constexpr const char* kLabelPreviewSdr = "Preview SDR";
+constexpr const char* kShortPreviewSdr = "Preview SDR";
+constexpr const char* kLongPreviewSdr = "Preview SDR in HDR Space";
+constexpr const char* kHintPreviewSdr =
+    "Toggle viewer between HDR passthrough (unchecked) and color-managed SDR preview (checked). "
+    "In HDR Only mode, previews the software tone-mapped SDR result (Display P3 G2.2). "
+    "In Manual HDR + SDR mode, available only when both HDR and SDR Input clips are connected.";
+
+constexpr const char* kLabelPreviewDiffuseWhite = "Diffuse White (Preview Only)";
+constexpr const char* kShortPreviewDiffuseWhite = "Preview White";
+constexpr const char* kLongPreviewDiffuseWhite = "SDR Preview Diffuse White in nits (Preview Only)";
+constexpr const char* kHintPreviewDiffuseWhite =
+    "Diffuse white luminance in nits (50..400, default 203 nits per ITU-R BT.2408) used to "
+    "color-manage the SDR preview into the HDR input space. Preview only - does not affect "
+    "exported GainMap JPEGs.";
+
 // Output Settings group
 constexpr const char* kGroupOutput = HDRGM_TR("Output Settings", "输出设置");
 constexpr const char* kShortGroupOutput = HDRGM_TR("Output", "输出");

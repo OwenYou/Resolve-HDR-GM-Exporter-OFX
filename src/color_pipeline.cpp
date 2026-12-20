@@ -168,6 +168,8 @@ struct ColorMatrices {
     FloatMat3 acescgToP3;
     FloatMat3 bt2020ToP3;
     FloatMat3 bt709ToP3;
+    FloatMat3 p3ToBt2020;
+    FloatMat3 bt709ToBt2020;
     float rgcScl[3];
     float rgcThr[3];
     float rgcPwr;
@@ -178,6 +180,8 @@ struct ColorMatrices {
         acescgToP3 = computeRgbToRgb(kACEScg, kDisplayP3);
         bt2020ToP3 = computeRgbToRgb(kBT2020, kDisplayP3);
         bt709ToP3 = computeRgbToRgb(kBT709, kDisplayP3);
+        p3ToBt2020 = computeRgbToRgb(kDisplayP3, kBT2020);
+        bt709ToBt2020 = computeRgbToRgb(kBT709, kBT2020);
 
         rgcPwr = static_cast<float>(kRgcPwr);
         rgcInvPwr = static_cast<float>(1.0 / kRgcPwr);
@@ -312,6 +316,70 @@ inline uint32_t packRgba8888Pixel(float r, float g, float b) {
     return ru | (gu << 8) | (bu << 16) | (0xFFu << 24);
 }
 
+// Fast transfer-function 1D LUTs for real-time interactive preview.
+// - pqToLinear / gamma22 / gamma24 use 4096-segment uniform LUTs on [0, 1].
+// - linearToPq uses IEEE-754 float bit indexing over [2^-24, 1.0] (256 buckets/octave)
+//   for sub-1e-5 PQ accuracy across the entire shadow-to-highlight dynamic range.
+constexpr int kUniformLutSegments = 4096;
+constexpr uint32_t kLinToPqMinBits = 0x33800000u;  // 2^-24 (~0.0006 nits)
+constexpr uint32_t kLinToPqMaxBits = 0x3F800000u;  // 1.0f (10,000 nits)
+constexpr uint32_t kLinToPqShift = 15u;            // 8 mantissa bits -> 256 steps/octave
+constexpr uint32_t kLinToPqMask = (1u << kLinToPqShift) - 1u;
+constexpr float kLinToPqInvStep = 1.0f / static_cast<float>(1u << kLinToPqShift);
+constexpr size_t kLinToPqSize =
+    static_cast<size_t>((kLinToPqMaxBits - kLinToPqMinBits) >> kLinToPqShift) + 1u;
+
+struct TransferLuts {
+    std::array<float, kUniformLutSegments + 1> pqToLin{};
+    std::array<float, kUniformLutSegments + 1> gamma22ToLin{};
+    std::array<float, kUniformLutSegments + 1> gamma24ToLin{};
+    std::array<float, kLinToPqSize> linToPq{};
+
+    TransferLuts() {
+        for (int i = 0; i <= kUniformLutSegments; ++i) {
+            const double x = static_cast<double>(i) / static_cast<double>(kUniformLutSegments);
+            pqToLin[static_cast<size_t>(i)] = pqToLinear(static_cast<float>(x));
+            gamma22ToLin[static_cast<size_t>(i)] = static_cast<float>(std::pow(x, 2.2));
+            gamma24ToLin[static_cast<size_t>(i)] = static_cast<float>(std::pow(x, 2.4));
+        }
+        for (size_t i = 0; i < kLinToPqSize; ++i) {
+            const uint32_t bits = kLinToPqMinBits + (static_cast<uint32_t>(i) << kLinToPqShift);
+            float lin = 0.0f;
+            std::memcpy(&lin, &bits, sizeof(lin));
+            linToPq[i] = linearToPq(lin);
+        }
+    }
+};
+
+const TransferLuts& getTransferLuts() {
+    static const TransferLuts kLuts;
+    return kLuts;
+}
+
+inline float evalUniformLut(const std::array<float, kUniformLutSegments + 1>& lut, float x) {
+    if (!(x > 0.0f)) return 0.0f;
+    if (x >= 1.0f) return 1.0f;
+    const float pos = x * static_cast<float>(kUniformLutSegments);
+    const int idx = std::min(static_cast<int>(pos), kUniformLutSegments - 1);
+    const float frac = pos - static_cast<float>(idx);
+    return lut[static_cast<size_t>(idx)] +
+           (lut[static_cast<size_t>(idx + 1)] - lut[static_cast<size_t>(idx)]) * frac;
+}
+
+inline float evalLinearToPqLut(const TransferLuts& luts, float linear) {
+    if (!(linear > 0.0f)) return 0.0f;
+    if (linear >= 1.0f) return 1.0f;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &linear, sizeof(bits));
+    if (bits < kLinToPqMinBits) {
+        return linearToPq(linear);
+    }
+    const uint32_t offset = bits - kLinToPqMinBits;
+    const size_t idx = static_cast<size_t>(offset >> kLinToPqShift);
+    const float frac = static_cast<float>(offset & kLinToPqMask) * kLinToPqInvStep;
+    return luts.linToPq[idx] + (luts.linToPq[idx + 1] - luts.linToPq[idx]) * frac;
+}
+
 }  // namespace
 
 float pqToLinear(float signal) {
@@ -329,6 +397,14 @@ float linearToPq(float linear) {
     const double lm1 = std::pow(static_cast<double>(linear), kPqM1);
     const double ratio = (kPqC1 + kPqC2 * lm1) / (1.0 + kPqC3 * lm1);
     return clamp01(static_cast<float>(std::pow(std::max(ratio, 0.0), kPqM2)));
+}
+
+float pqToLinearFast(float signal) {
+    return evalUniformLut(getTransferLuts().pqToLin, signal);
+}
+
+float linearToPqFast(float linear) {
+    return evalLinearToPqLut(getTransferLuts(), linear);
 }
 
 void convertHdrToP3Pq(
@@ -527,6 +603,175 @@ void copyOfxRgbaToTopDownRgb(
                 dstRow[x * 3 + 0] = srcRow[x * 4 + 0];
                 dstRow[x * 3 + 1] = srcRow[x * 4 + 1];
                 dstRow[x * 3 + 2] = srcRow[x * 4 + 2];
+            }
+        }
+    });
+}
+
+void renderAutoSdrPreviewRgba(
+    const void* srcRgbaPtr,
+    int srcRowBytes,
+    void* dstRgbaPtr,
+    int dstRowBytes,
+    int width,
+    int height,
+    const PreviewConfig& cfg) {
+    if (!srcRgbaPtr || !dstRgbaPtr || width <= 0 || height <= 0) return;
+
+    const ColorMatrices& cm = getColorMatrices();
+    const TransferLuts& luts = getTransferLuts();
+
+    const bool inputIsBt2020 = (cfg.color.hdrInputSpace == HdrInputSpace::BT2020_PQ);
+    const bool useAcesRgc = inputIsBt2020 && (cfg.color.gamutMapping == GamutMapping::CompressACES13);
+
+    const float tmWhite = std::max(cfg.color.sdrTmWhiteNits, 1.0f);
+    const float headroom = kHdrPeakNits / tmWhite;
+    const RcmDrtConstants rcm =
+        makeRcmDrtConstants(cfg.color.peakNits, tmWhite, cfg.color.rcmAdaptation);
+    const float whiteScale =
+        std::clamp(cfg.diffuseWhiteNits, 1.0f, kHdrPeakNits) / kHdrPeakNits;
+
+    const auto* srcBase = static_cast<const uint8_t*>(srcRgbaPtr);
+    auto* dstBase = static_cast<uint8_t*>(dstRgbaPtr);
+
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const auto* srcRow = reinterpret_cast<const float*>(
+                srcBase + static_cast<ptrdiff_t>(y) * srcRowBytes);
+            auto* dstRow = reinterpret_cast<float*>(
+                dstBase + static_cast<ptrdiff_t>(y) * dstRowBytes);
+
+            for (int x = 0; x < width; ++x) {
+                const float pqR = srcRow[x * 4 + 0];
+                const float pqG = srcRow[x * 4 + 1];
+                const float pqB = srcRow[x * 4 + 2];
+                const float alpha = srcRow[x * 4 + 3];
+
+                // 1. Decode HDR PQ -> linear Display P3 in [0, 1] (1.0 = 10,000 nits),
+                //    matching convertHdrToP3Pq().
+                float p3R = evalUniformLut(luts.pqToLin, pqR);
+                float p3G = evalUniformLut(luts.pqToLin, pqG);
+                float p3B = evalUniformLut(luts.pqToLin, pqB);
+
+                if (inputIsBt2020) {
+                    if (useAcesRgc) {
+                        float ar, ag, ab;
+                        applyMat3(cm.bt2020ToAcescg, p3R, p3G, p3B, ar, ag, ab);
+                        applyAces13Rgc(cm, ar, ag, ab);
+                        applyMat3(cm.acescgToP3, ar, ag, ab, p3R, p3G, p3B);
+                    } else {
+                        float pr, pg, pb;
+                        applyMat3(cm.bt2020ToP3, p3R, p3G, p3B, pr, pg, pb);
+                        p3R = pr;
+                        p3G = pg;
+                        p3B = pb;
+                    }
+                    p3R = clamp01(p3R);
+                    p3G = clamp01(p3G);
+                    p3B = clamp01(p3B);
+                }
+
+                // 2. Software tone map to Display P3-D65 linear SDR [0, 1]
+                //    (equivalent to Display P3-D65 pure gamma 2.2 decoded to linear),
+                //    matching toneMapP3PqToSdrRgba8888().
+                const float lr = p3R * headroom;
+                const float lg = p3G * headroom;
+                const float lb = p3B * headroom;
+
+                const float yMax = std::max(lr, std::max(lg, lb));
+                float scale = 0.0f;
+                if (yMax > 0.0f) {
+                    float yMaxSdr = evalToneCurve(yMax, headroom, cfg.color.toneMap, rcm);
+                    if (cfg.color.monoGainmap) {
+                        yMaxSdr = std::min(yMaxSdr, 1.0f);
+                    }
+                    scale = yMaxSdr / yMax;
+                }
+
+                float sr = clamp01(lr * scale);
+                float sg = clamp01(lg * scale);
+                float sb = clamp01(lb * scale);
+
+                if (cfg.color.bwSdr) {
+                    const float luma = clamp01(sr * kLumaR + sg * kLumaG + sb * kLumaB);
+                    sr = sg = sb = luma;
+                }
+
+                // 3. Color-manage Display P3-D65 SDR to configured HDR input space at diffuseWhiteNits.
+                float outLinR = sr;
+                float outLinG = sg;
+                float outLinB = sb;
+                if (inputIsBt2020) {
+                    applyMat3(cm.p3ToBt2020, sr, sg, sb, outLinR, outLinG, outLinB);
+                    outLinR = std::max(outLinR, 0.0f);
+                    outLinG = std::max(outLinG, 0.0f);
+                    outLinB = std::max(outLinB, 0.0f);
+                }
+
+                dstRow[x * 4 + 0] = evalLinearToPqLut(luts, outLinR * whiteScale);
+                dstRow[x * 4 + 1] = evalLinearToPqLut(luts, outLinG * whiteScale);
+                dstRow[x * 4 + 2] = evalLinearToPqLut(luts, outLinB * whiteScale);
+                dstRow[x * 4 + 3] = alpha;
+            }
+        }
+    });
+}
+
+void renderManualSdrPreviewRgba(
+    const void* sdrRgbaPtr,
+    int sdrRowBytes,
+    void* dstRgbaPtr,
+    int dstRowBytes,
+    int width,
+    int height,
+    const PreviewConfig& cfg) {
+    if (!sdrRgbaPtr || !dstRgbaPtr || width <= 0 || height <= 0) return;
+
+    const ColorMatrices& cm = getColorMatrices();
+    const TransferLuts& luts = getTransferLuts();
+
+    const bool sdrIsP3 = (cfg.color.sdrInputSpace == SdrInputSpace::DisplayP3_Gamma22);
+    const bool sdrIsGamma24 = (cfg.color.sdrInputSpace == SdrInputSpace::Rec709_Gamma24);
+    const bool hdrIsBt2020 = (cfg.color.hdrInputSpace == HdrInputSpace::BT2020_PQ);
+
+    const auto& eotfLut = sdrIsGamma24 ? luts.gamma24ToLin : luts.gamma22ToLin;
+    const bool useIdentityGamut = (sdrIsP3 && !hdrIsBt2020);
+    const FloatMat3& gamutMat =
+        sdrIsP3 ? cm.p3ToBt2020 : (hdrIsBt2020 ? cm.bt709ToBt2020 : cm.bt709ToP3);
+
+    const float whiteScale =
+        std::clamp(cfg.diffuseWhiteNits, 1.0f, kHdrPeakNits) / kHdrPeakNits;
+
+    const auto* srcBase = static_cast<const uint8_t*>(sdrRgbaPtr);
+    auto* dstBase = static_cast<uint8_t*>(dstRgbaPtr);
+
+    parallelForRows(height, [&](int y0, int y1) {
+        for (int y = y0; y < y1; ++y) {
+            const auto* srcRow = reinterpret_cast<const float*>(
+                srcBase + static_cast<ptrdiff_t>(y) * sdrRowBytes);
+            auto* dstRow = reinterpret_cast<float*>(
+                dstBase + static_cast<ptrdiff_t>(y) * dstRowBytes);
+
+            for (int x = 0; x < width; ++x) {
+                const float lr = evalUniformLut(eotfLut, srcRow[x * 4 + 0]);
+                const float lg = evalUniformLut(eotfLut, srcRow[x * 4 + 1]);
+                const float lb = evalUniformLut(eotfLut, srcRow[x * 4 + 2]);
+                const float alpha = srcRow[x * 4 + 3];
+
+                float outLinR = lr;
+                float outLinG = lg;
+                float outLinB = lb;
+                if (!useIdentityGamut) {
+                    applyMat3(gamutMat, lr, lg, lb, outLinR, outLinG, outLinB);
+                    outLinR = std::max(outLinR, 0.0f);
+                    outLinG = std::max(outLinG, 0.0f);
+                    outLinB = std::max(outLinB, 0.0f);
+                }
+
+                dstRow[x * 4 + 0] = evalLinearToPqLut(luts, outLinR * whiteScale);
+                dstRow[x * 4 + 1] = evalLinearToPqLut(luts, outLinG * whiteScale);
+                dstRow[x * 4 + 2] = evalLinearToPqLut(luts, outLinB * whiteScale);
+                dstRow[x * 4 + 3] = alpha;
             }
         }
     });

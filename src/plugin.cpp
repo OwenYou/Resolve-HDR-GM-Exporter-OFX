@@ -6,6 +6,7 @@
 #include "frame_cache.h"
 #include "i18n.h"
 #include "main_thread_dispatch.h"
+#include "preview_overlay.h"
 #include "uhdr_exporter.h"
 
 #include "ofxsImageEffect.h"
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <iomanip>
@@ -46,6 +48,8 @@ constexpr const char* kParamStatusState = "statusState";
 constexpr const char* kParamStatusFile = "statusFile";
 constexpr const char* kParamStatusHdr = "statusHdr";
 constexpr const char* kParamStatusSdr = "statusSdr";
+constexpr const char* kParamPreviewSdr = "previewSdr";
+constexpr const char* kParamPreviewDiffuseWhite = "previewDiffuseWhite";
 
 constexpr const char* kParamOutputFolder = "outputFolder";
 constexpr const char* kParamBrowseFolderBtn = "browseFolderBtn";
@@ -241,6 +245,104 @@ void copyPassthroughImage(
     }
 }
 
+void zeroImageRect(OFX::Image* dst, const OfxRectI& rect) {
+    if (!dst) return;
+    const OfxRectI dstBounds = dst->getBounds();
+    const int y1 = std::max(rect.y1, dstBounds.y1);
+    const int y2 = std::min(rect.y2, dstBounds.y2);
+    const int x1 = std::max(rect.x1, dstBounds.x1);
+    const int x2 = std::min(rect.x2, dstBounds.x2);
+    if (x1 >= x2 || y1 >= y2) return;
+    const size_t rowFloatBytes = static_cast<size_t>(x2 - x1) * 4 * sizeof(float);
+    for (int y = y1; y < y2; ++y) {
+        void* dstPtr = dst->getPixelAddress(x1, y);
+        if (dstPtr) {
+            std::memset(dstPtr, 0, rowFloatBytes);
+        }
+    }
+}
+
+void renderSdrPreviewToImage(
+    const OFX::Image* inputImg,
+    OFX::Image* dst,
+    const OfxRectI& renderWindow,
+    bool autoSdr,
+    const hdrgm::PreviewConfig& previewCfg) {
+    if (!dst || !inputImg) return;
+
+    const OfxRectI dstBounds = dst->getBounds();
+    const int y1 = std::max(renderWindow.y1, dstBounds.y1);
+    const int y2 = std::min(renderWindow.y2, dstBounds.y2);
+    const int x1 = std::max(renderWindow.x1, dstBounds.x1);
+    const int x2 = std::min(renderWindow.x2, dstBounds.x2);
+    if (x1 >= x2 || y1 >= y2) return;
+
+    const OfxRectI srcBounds = inputImg->getBounds();
+    const int ix1 = std::max(x1, srcBounds.x1);
+    const int iy1 = std::max(y1, srcBounds.y1);
+    const int ix2 = std::min(x2, srcBounds.x2);
+    const int iy2 = std::min(y2, srcBounds.y2);
+
+    if (ix1 > x1 || ix2 < x2 || iy1 > y1 || iy2 < y2) {
+        zeroImageRect(dst, OfxRectI{x1, y1, x2, y2});
+    }
+
+    if (ix1 < ix2 && iy1 < iy2) {
+        const void* srcPtr = inputImg->getPixelAddress(ix1, iy1);
+        void* dstPtr = dst->getPixelAddress(ix1, iy1);
+        if (srcPtr && dstPtr) {
+            if (autoSdr) {
+                hdrgm::renderAutoSdrPreviewRgba(
+                    srcPtr, inputImg->getRowBytes(),
+                    dstPtr, dst->getRowBytes(),
+                    ix2 - ix1, iy2 - iy1,
+                    previewCfg);
+            } else {
+                hdrgm::renderManualSdrPreviewRgba(
+                    srcPtr, inputImg->getRowBytes(),
+                    dstPtr, dst->getRowBytes(),
+                    ix2 - ix1, iy2 - iy1,
+                    previewCfg);
+            }
+        }
+    }
+
+    std::ostringstream detail;
+    if (autoSdr) {
+        detail << (previewCfg.color.bwSdr ? "Auto SDR (B&W)" : "Auto SDR")
+               << " - P3 G2.2 @ "
+               << static_cast<int>(std::lround(previewCfg.diffuseWhiteNits)) << " nits";
+    } else {
+        const char* sdrSpaceLabel = "P3 G2.2";
+        switch (previewCfg.color.sdrInputSpace) {
+            case hdrgm::SdrInputSpace::DisplayP3_Gamma22:
+                sdrSpaceLabel = "P3 G2.2";
+                break;
+            case hdrgm::SdrInputSpace::Rec709_Gamma24:
+                sdrSpaceLabel = "Rec.709 G2.4";
+                break;
+            case hdrgm::SdrInputSpace::sRGB_Gamma22:
+                sdrSpaceLabel = "sRGB G2.2";
+                break;
+        }
+        detail << "SDR Input - " << sdrSpaceLabel << " @ "
+               << static_cast<int>(std::lround(previewCfg.diffuseWhiteNits)) << " nits";
+    }
+
+    void* dstBasePtr = dst->getPixelAddress(dstBounds.x1, dstBounds.y1);
+    if (dstBasePtr) {
+        hdrgm::drawSdrPreviewOverlayRgba(
+            dstBasePtr,
+            dst->getRowBytes(),
+            hdrgm::OverlayRect{dstBounds.x1, dstBounds.y1, dstBounds.x2, dstBounds.y2},
+            hdrgm::OverlayRect{renderWindow.x1, renderWindow.y1, renderWindow.x2, renderWindow.y2},
+            /*bottomUp=*/true,
+            "SDR PREVIEW (Plugin)",
+            detail.str(),
+            previewCfg.diffuseWhiteNits);
+    }
+}
+
 std::shared_ptr<hdrgm::CapturedFrame> extractTopDownFrame(const OFX::Image* img, double time) {
     if (!img) return nullptr;
     const OfxRectI bounds = img->getBounds();
@@ -291,11 +393,16 @@ public:
 
 private:
     void updateParamVisibilityAndEnabled();
+    bool isPreviewAllowed(CaptureMode mode) const;
+    bool isSdrPreviewActive() const;
+    bool isSdrPreviewActiveAtTime(double time) const;
+    void invalidatePreviewCache();
     bool hasStatusDiff() const;
     void applyStatusSnapshot();
     void syncStatusUi(const std::string& overrideMsg = {});
     static void postStatusRefreshToMainThread();
     hdrgm::ExportConfig readExportConfig(double time) const;
+    hdrgm::PreviewConfig readPreviewConfig(double time) const;
     void armRenderRequest(PendingRequest req);
     static void runExportSync(
         std::shared_ptr<const hdrgm::CapturedFrame> hdrFrame,
@@ -317,6 +424,8 @@ private:
     OFX::StringParam* m_StatusFile = nullptr;
     OFX::StringParam* m_StatusHdr = nullptr;
     OFX::StringParam* m_StatusSdr = nullptr;
+    OFX::BooleanParam* m_PreviewSdr = nullptr;
+    OFX::DoubleParam* m_PreviewDiffuseWhite = nullptr;
 
     OFX::StringParam* m_OutputFolder = nullptr;
     OFX::StringParam* m_FilenamePrefix = nullptr;
@@ -365,6 +474,8 @@ GainMapExporterPlugin::GainMapExporterPlugin(OfxImageEffectHandle handle)
     m_StatusFile = fetchStringParam(kParamStatusFile);
     m_StatusHdr = fetchStringParam(kParamStatusHdr);
     m_StatusSdr = fetchStringParam(kParamStatusSdr);
+    m_PreviewSdr = fetchBooleanParam(kParamPreviewSdr);
+    m_PreviewDiffuseWhite = fetchDoubleParam(kParamPreviewDiffuseWhite);
 
     m_OutputFolder = fetchStringParam(kParamOutputFolder);
     m_FilenamePrefix = fetchStringParam(kParamFilenamePrefix);
@@ -414,15 +525,66 @@ GainMapExporterPlugin::~GainMapExporterPlugin() {
     }
 }
 
+bool GainMapExporterPlugin::isPreviewAllowed(CaptureMode mode) const {
+    const bool hdrConnected = (m_SrcClip && m_SrcClip->isConnected());
+    if (!hdrConnected) {
+        return false;
+    }
+    if (mode == CaptureMode::HdrOnlyAutoSdr) {
+        return true;
+    }
+    return (m_SdrClip && m_SdrClip->isConnected());
+}
+
+bool GainMapExporterPlugin::isSdrPreviewActive() const {
+    if (!m_PreviewSdr || !m_PreviewSdr->getValue()) {
+        return false;
+    }
+    const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
+    return isPreviewAllowed(mode);
+}
+
+bool GainMapExporterPlugin::isSdrPreviewActiveAtTime(double time) const {
+    if (!m_PreviewSdr) {
+        return false;
+    }
+    bool previewOn = false;
+    m_PreviewSdr->getValueAtTime(time, previewOn);
+    if (!previewOn) {
+        return false;
+    }
+    const auto mode = static_cast<CaptureMode>(getChoiceValueAtTime(m_Mode, time));
+    return isPreviewAllowed(mode);
+}
+
+void GainMapExporterPlugin::invalidatePreviewCache() {
+    if (!m_TriggerNonce) return;
+    const int nextNonce = (m_TriggerNonce->getValue() + 1) & 0x7FFFFFFF;
+    m_TriggerNonce->setValue(nextNonce);
+}
+
 void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
     const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
     const bool isAutoSdr = (mode == CaptureMode::HdrOnlyAutoSdr);
     const bool isManual = !isAutoSdr;
     const bool sdrClipConnected = (m_SdrClip && m_SdrClip->isConnected());
+    const bool previewAllowed = isPreviewAllowed(mode);
 
     const auto hdrSpace = static_cast<hdrgm::HdrInputSpace>(getChoiceValue(m_HdrInputSpace));
     const auto toneMap = static_cast<hdrgm::ToneMapAlgorithm>(getChoiceValue(m_ToneMap));
     const bool monoGainmap = m_MonoGainmap->getValue();
+
+    // Auto-fallback to HDR passthrough whenever SDR preview is unavailable (e.g. Manual mode
+    // without both HDR and SDR Input clips connected).
+    if (!previewAllowed && m_PreviewSdr && m_PreviewSdr->getValue()) {
+        m_PreviewSdr->setValue(false);
+    }
+    if (m_PreviewSdr) {
+        m_PreviewSdr->setEnabled(previewAllowed);
+    }
+    if (m_PreviewDiffuseWhite) {
+        m_PreviewDiffuseWhite->setEnabled(previewAllowed);
+    }
 
     // Manual capture buttons: useful when Manual mode is active and secondary clip is not wired
     m_CaptureHdrBtn->setEnabled(isManual);
@@ -527,6 +689,15 @@ hdrgm::ExportConfig GainMapExporterPlugin::readExportConfig(double time) const {
     return cfg;
 }
 
+hdrgm::PreviewConfig GainMapExporterPlugin::readPreviewConfig(double time) const {
+    hdrgm::PreviewConfig cfg;
+    cfg.color = readExportConfig(time).color;
+    if (m_PreviewDiffuseWhite) {
+        cfg.diffuseWhiteNits = static_cast<float>(m_PreviewDiffuseWhite->getValueAtTime(time));
+    }
+    return cfg;
+}
+
 void GainMapExporterPlugin::armRenderRequest(PendingRequest req) {
     {
         std::lock_guard<std::mutex> lock(m_RequestMutex);
@@ -567,9 +738,14 @@ bool GainMapExporterPlugin::isIdentity(
     const OFX::IsIdentityArguments& args,
     OFX::Clip*& identityClip,
     double& identityTime) {
-    std::lock_guard<std::mutex> lock(m_RequestMutex);
-    if (m_Pending.op != PendingOp::None) {
-        return false;  // Armed: force Resolve to execute render() for this single frame
+    {
+        std::lock_guard<std::mutex> lock(m_RequestMutex);
+        if (m_Pending.op != PendingOp::None) {
+            return false;  // Armed: force Resolve to execute render() for this single frame
+        }
+    }
+    if (isSdrPreviewActiveAtTime(args.time)) {
+        return false;  // SDR preview active: render color-managed SDR + HUD overlay
     }
     identityClip = m_SrcClip;
     identityTime = args.time;
@@ -588,8 +764,28 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
         OFX::throwSuiteStatusException(kOfxStatFailed);
     }
 
-    // Always pass the primary stream through unmodified so the viewer never flickers.
-    copyPassthroughImage(src.get(), dst.get(), args.renderWindow);
+    std::unique_ptr<OFX::Image> sdrPreviewImg;
+    const bool previewSdr = (src != nullptr) && isSdrPreviewActiveAtTime(args.time);
+    if (previewSdr) {
+        const auto mode = static_cast<CaptureMode>(getChoiceValueAtTime(m_Mode, args.time));
+        const hdrgm::PreviewConfig previewCfg = readPreviewConfig(args.time);
+        if (mode == CaptureMode::HdrOnlyAutoSdr) {
+            renderSdrPreviewToImage(src.get(), dst.get(), args.renderWindow, /*autoSdr=*/true, previewCfg);
+        } else if (m_SdrClip && m_SdrClip->isConnected()) {
+            sdrPreviewImg.reset(m_SdrClip->fetchImage(args.time));
+            if (sdrPreviewImg) {
+                renderSdrPreviewToImage(
+                    sdrPreviewImg.get(), dst.get(), args.renderWindow, /*autoSdr=*/false, previewCfg);
+            } else {
+                copyPassthroughImage(src.get(), dst.get(), args.renderWindow);
+            }
+        } else {
+            copyPassthroughImage(src.get(), dst.get(), args.renderWindow);
+        }
+    } else {
+        // Normal HDR passthrough: keep primary stream unmodified so the viewer never flickers.
+        copyPassthroughImage(src.get(), dst.get(), args.renderWindow);
+    }
 
     if (!src) {
         return;
@@ -693,8 +889,10 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
                 postStatusRefreshToMainThread();
                 return;
             }
-            std::unique_ptr<OFX::Image> sdrImg(m_SdrClip->fetchImage(args.time));
-            auto sdrFrame = extractTopDownFrame(sdrImg.get(), args.time);
+            if (!sdrPreviewImg) {
+                sdrPreviewImg.reset(m_SdrClip->fetchImage(args.time));
+            }
+            auto sdrFrame = extractTopDownFrame(sdrPreviewImg.get(), args.time);
             if (!sdrFrame || !sdrFrame->valid()) {
                 hdrgm::FrameCache::instance().setLastStatus(hdrgm::i18n::kStatusReadSdrFail);
                 postStatusRefreshToMainThread();
@@ -749,9 +947,29 @@ void GainMapExporterPlugin::changedParam(
         return;
     }
 
+    if (paramName == kParamPreviewSdr) {
+        updateParamVisibilityAndEnabled();
+        return;
+    }
+
+    if (paramName == kParamPreviewDiffuseWhite ||
+        paramName == kParamGamutMapping ||
+        paramName == kParamSdrInputSpace ||
+        paramName == kParamSdrTmWhite ||
+        paramName == kParamRcmAdaptation ||
+        paramName == kParamPeakNits) {
+        if (isSdrPreviewActive()) {
+            invalidatePreviewCache();
+        }
+        return;
+    }
+
     if (paramName == kParamMode || paramName == kParamHdrInputSpace || paramName == kParamToneMap) {
         updateParamVisibilityAndEnabled();
         syncStatusUi();
+        if (isSdrPreviewActive()) {
+            invalidatePreviewCache();
+        }
         return;
     }
 
@@ -761,6 +979,9 @@ void GainMapExporterPlugin::changedParam(
             m_ForceRgbMeta->setValue(false);
         }
         updateParamVisibilityAndEnabled();
+        if (isSdrPreviewActive()) {
+            invalidatePreviewCache();
+        }
         return;
     }
 
@@ -770,6 +991,9 @@ void GainMapExporterPlugin::changedParam(
             m_ForceRgbMeta->setValue(true);
         }
         updateParamVisibilityAndEnabled();
+        if (isSdrPreviewActive()) {
+            invalidatePreviewCache();
+        }
         return;
     }
 
@@ -1059,6 +1283,39 @@ void GainMapExporterPluginFactory::describeInContext(
         p->setAnimates(false);
         p->setIsPersistant(false);
         p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*statusGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamPreviewSdr);
+        p->setLabels(
+            hdrgm::i18n::kLabelPreviewSdr,
+            hdrgm::i18n::kShortPreviewSdr,
+            hdrgm::i18n::kLongPreviewSdr);
+        p->setHint(hdrgm::i18n::kHintPreviewSdr);
+        p->setDefault(false);
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(true);
+        p->setParent(*statusGroup);
+        page->addChild(*p);
+    }
+    {
+        DoubleParamDescriptor* p = desc.defineDoubleParam(kParamPreviewDiffuseWhite);
+        p->setLabels(
+            hdrgm::i18n::kLabelPreviewDiffuseWhite,
+            hdrgm::i18n::kShortPreviewDiffuseWhite,
+            hdrgm::i18n::kLongPreviewDiffuseWhite);
+        p->setHint(hdrgm::i18n::kHintPreviewDiffuseWhite);
+        p->setRange(50.0, 400.0);
+        p->setDisplayRange(50.0, 400.0);
+        p->setDefault(203.0);
+        p->setIncrement(5.0);
+        p->setDigits(0);
+        p->setAnimates(false);
+        p->setIsPersistant(true);
         p->setEvaluateOnChange(false);
         p->setParent(*statusGroup);
         page->addChild(*p);

@@ -213,6 +213,8 @@ set_target_properties(hdrgm_build_info PROPERTIES
 add_library(hdrgm_core STATIC
     src/color_pipeline.h
     src/color_pipeline.cpp
+    src/preview_overlay.h
+    src/preview_overlay.cpp
     src/uhdr_exporter.h
     src/uhdr_exporter.cpp
 )

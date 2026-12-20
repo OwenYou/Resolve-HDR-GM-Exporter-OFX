@@ -1,14 +1,17 @@
 #include "build_info.h"
 #include "color_pipeline.h"
+#include "preview_overlay.h"
 #include "uhdr_exporter.h"
 
 #include <ultrahdr_api.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -147,6 +150,251 @@ bool runSelfTests() {
 
     cfg.color.sdrInputSpace = SdrInputSpace::sRGB_Gamma22;
     if (!verifyEncode("ManualSDR/sRGB_G22", manualSdrRgb.data(), cfg)) return false;
+
+    // 4. Fast PQ LUT accuracy test across full dynamic range (including deep shadows & NaN/OOB)
+    {
+        float maxPqToLinErr = 0.0f;
+        for (int i = 0; i <= 10000; ++i) {
+            const float s = static_cast<float>(i) / 10000.0f;
+            const float ref = pqToLinear(s);
+            const float fast = pqToLinearFast(s);
+            maxPqToLinErr = std::max(maxPqToLinErr, std::fabs(ref - fast));
+        }
+        if (maxPqToLinErr > 2e-5f) {
+            std::cerr << "FAIL: pqToLinearFast max error too large: " << maxPqToLinErr << "\n";
+            return false;
+        }
+
+        float maxLinToPqErr = 0.0f;
+        // Sweep logarithmically from 1e-9 (0.00001 nits) to 1.0 (10,000 nits)
+        for (int i = 0; i <= 10000; ++i) {
+            const double t = static_cast<double>(i) / 10000.0;
+            const float lin = (i == 0) ? 0.0f : static_cast<float>(std::pow(10.0, -9.0 + 9.0 * t));
+            const float ref = linearToPq(lin);
+            const float fast = linearToPqFast(lin);
+            maxLinToPqErr = std::max(maxLinToPqErr, std::fabs(ref - fast));
+        }
+        if (maxLinToPqErr > 2e-5f) {
+            std::cerr << "FAIL: linearToPqFast max error too large: " << maxLinToPqErr << "\n";
+            return false;
+        }
+
+        const float nanVal = std::numeric_limits<float>::quiet_NaN();
+        if (pqToLinearFast(nanVal) != 0.0f || linearToPqFast(nanVal) != 0.0f ||
+            pqToLinearFast(-0.5f) != 0.0f || linearToPqFast(-0.5f) != 0.0f ||
+            pqToLinearFast(1.5f) != 1.0f || linearToPqFast(1.5f) != 1.0f) {
+            std::cerr << "FAIL: Fast LUT boundary/NaN clamping failed\n";
+            return false;
+        }
+        std::cout << "PASS [PreviewLUTs]: pqToLinErr=" << maxPqToLinErr
+                  << " linToPqErr=" << maxLinToPqErr << "\n";
+    }
+
+    // 5. Auto SDR preview color management verification (diffuse white, B&W, alpha, BT.2020/P3)
+    {
+        const int pw = 16, ph = 8;
+        std::vector<float> hdrRgba(static_cast<size_t>(pw) * ph * 4);
+        std::vector<float> outRgba(static_cast<size_t>(pw) * ph * 4, -1.0f);
+        const float pq1000 = linearToPq(1000.0f / 10000.0f);
+        for (int i = 0; i < pw * ph; ++i) {
+            hdrRgba[static_cast<size_t>(i) * 4 + 0] = pq1000;
+            hdrRgba[static_cast<size_t>(i) * 4 + 1] = pq1000;
+            hdrRgba[static_cast<size_t>(i) * 4 + 2] = pq1000;
+            hdrRgba[static_cast<size_t>(i) * 4 + 3] = 0.75f;
+        }
+
+        for (float diffuseWhite : {100.0f, 203.0f, 300.0f}) {
+            for (HdrInputSpace hdrSpace : {HdrInputSpace::BT2020_PQ, HdrInputSpace::DisplayP3_PQ}) {
+                PreviewConfig pcfg;
+                pcfg.color.hdrInputSpace = hdrSpace;
+                pcfg.color.toneMap = ToneMapAlgorithm::Clip;
+                pcfg.color.sdrTmWhiteNits = 120.0f;
+                pcfg.diffuseWhiteNits = diffuseWhite;
+
+                renderAutoSdrPreviewRgba(
+                    hdrRgba.data(), pw * 4 * static_cast<int>(sizeof(float)),
+                    outRgba.data(), pw * 4 * static_cast<int>(sizeof(float)),
+                    pw, ph, pcfg);
+
+                // 1000-nit HDR clipped to 120-nit SDR white = 1.0 SDR white -> diffuseWhite nits PQ
+                const float expectedPq = linearToPq(diffuseWhite / 10000.0f);
+                if (std::fabs(outRgba[0] - expectedPq) > 2e-4f ||
+                    std::fabs(outRgba[1] - expectedPq) > 2e-4f ||
+                    std::fabs(outRgba[2] - expectedPq) > 2e-4f ||
+                    outRgba[3] != 0.75f) {
+                    std::cerr << "FAIL [AutoSDRPreview]: white=" << diffuseWhite
+                              << " got=(" << outRgba[0] << "," << outRgba[1] << "," << outRgba[2]
+                              << "," << outRgba[3] << ") expected=" << expectedPq << "\n";
+                    return false;
+                }
+            }
+        }
+
+        // B&W Auto SDR on saturated color must yield neutral R==G==B in BT.2020 PQ
+        for (int i = 0; i < pw * ph; ++i) {
+            hdrRgba[static_cast<size_t>(i) * 4 + 0] = pq1000;
+            hdrRgba[static_cast<size_t>(i) * 4 + 1] = 0.2f;
+            hdrRgba[static_cast<size_t>(i) * 4 + 2] = 0.1f;
+            hdrRgba[static_cast<size_t>(i) * 4 + 3] = 1.0f;
+        }
+        PreviewConfig bwCfg;
+        bwCfg.color.hdrInputSpace = HdrInputSpace::BT2020_PQ;
+        bwCfg.color.toneMap = ToneMapAlgorithm::RcmDrt;
+        bwCfg.color.bwSdr = true;
+        bwCfg.diffuseWhiteNits = 203.0f;
+        renderAutoSdrPreviewRgba(
+            hdrRgba.data(), pw * 4 * static_cast<int>(sizeof(float)),
+            outRgba.data(), pw * 4 * static_cast<int>(sizeof(float)),
+            pw, ph, bwCfg);
+        if (std::fabs(outRgba[0] - outRgba[1]) > 2e-4f ||
+            std::fabs(outRgba[1] - outRgba[2]) > 2e-4f) {
+            std::cerr << "FAIL [AutoSDRPreview/BW]: non-neutral output ("
+                      << outRgba[0] << "," << outRgba[1] << "," << outRgba[2] << ")\n";
+            return false;
+        }
+        std::cout << "PASS [AutoSDRPreview]: diffuse white + B&W + gamut checks\n";
+    }
+
+    // 6. Manual dual-input SDR preview color management verification
+    {
+        const int pw = 4, ph = 4;
+        std::vector<float> sdrRgba(static_cast<size_t>(pw) * ph * 4);
+        std::vector<float> outRgba(static_cast<size_t>(pw) * ph * 4, -1.0f);
+
+        // Pixel 0 = white (1,1,1), Pixel 1 = mid grey (0.5,0.5,0.5), Pixel 2 = pure red (1,0,0)
+        for (int i = 0; i < pw * ph; ++i) {
+            sdrRgba[static_cast<size_t>(i) * 4 + 0] = (i == 1) ? 0.5f : 1.0f;
+            sdrRgba[static_cast<size_t>(i) * 4 + 1] = (i == 0) ? 1.0f : ((i == 1) ? 0.5f : 0.0f);
+            sdrRgba[static_cast<size_t>(i) * 4 + 2] = (i == 0) ? 1.0f : ((i == 1) ? 0.5f : 0.0f);
+            sdrRgba[static_cast<size_t>(i) * 4 + 3] = 0.5f;
+        }
+
+        const float diffuseWhite = 203.0f;
+        const float expectedWhitePq = linearToPq(diffuseWhite / 10000.0f);
+        const float expectedMidG22 = linearToPq(std::pow(0.5f, 2.2f) * diffuseWhite / 10000.0f);
+        const float expectedMidG24 = linearToPq(std::pow(0.5f, 2.4f) * diffuseWhite / 10000.0f);
+
+        for (SdrInputSpace sdrSpace :
+             {SdrInputSpace::DisplayP3_Gamma22, SdrInputSpace::Rec709_Gamma24, SdrInputSpace::sRGB_Gamma22}) {
+            for (HdrInputSpace hdrSpace : {HdrInputSpace::BT2020_PQ, HdrInputSpace::DisplayP3_PQ}) {
+                PreviewConfig pcfg;
+                pcfg.color.sdrInputSpace = sdrSpace;
+                pcfg.color.hdrInputSpace = hdrSpace;
+                pcfg.diffuseWhiteNits = diffuseWhite;
+
+                renderManualSdrPreviewRgba(
+                    sdrRgba.data(), pw * 4 * static_cast<int>(sizeof(float)),
+                    outRgba.data(), pw * 4 * static_cast<int>(sizeof(float)),
+                    pw, ph, pcfg);
+
+                // White pixel check
+                if (std::fabs(outRgba[0] - expectedWhitePq) > 2e-4f ||
+                    std::fabs(outRgba[1] - expectedWhitePq) > 2e-4f ||
+                    std::fabs(outRgba[2] - expectedWhitePq) > 2e-4f ||
+                    outRgba[3] != 0.5f) {
+                    std::cerr << "FAIL [ManualSDRPreview]: white mismatch\n";
+                    return false;
+                }
+                // Mid-grey EOTF check (G2.4 vs G2.2)
+                const float expMid =
+                    (sdrSpace == SdrInputSpace::Rec709_Gamma24) ? expectedMidG24 : expectedMidG22;
+                if (std::fabs(outRgba[4] - expMid) > 2e-4f ||
+                    std::fabs(outRgba[5] - expMid) > 2e-4f ||
+                    std::fabs(outRgba[6] - expMid) > 2e-4f) {
+                    std::cerr << "FAIL [ManualSDRPreview]: mid-grey EOTF mismatch\n";
+                    return false;
+                }
+                // Pure red gamut conversion: when going from smaller gamut to wider gamut,
+                // green/blue components become strictly positive and R remains dominant.
+                const float rr = outRgba[8], rg = outRgba[9], rb = outRgba[10];
+                const bool samePrimaries =
+                    (sdrSpace == SdrInputSpace::DisplayP3_Gamma22 && hdrSpace == HdrInputSpace::DisplayP3_PQ);
+                if (samePrimaries) {
+                    if (std::fabs(rr - expectedWhitePq) > 2e-4f || rg > 1e-5f || rb > 1e-5f) {
+                        std::cerr << "FAIL [ManualSDRPreview]: P3->P3 red not preserved\n";
+                        return false;
+                    }
+                } else {
+                    // Note: Display P3 Red (0.680, 0.320) has x+y=1.0 (zero Z), so its blue
+                    // component in BT.2020 is ~0 after non-negative clamping, while G is strictly > 0.
+                    if (!(rr > rg && rg > 0.0f && rb >= 0.0f && rr < expectedWhitePq)) {
+                        std::cerr << "FAIL [ManualSDRPreview]: wider gamut red mapping invalid ("
+                                  << rr << "," << rg << "," << rb << ")\n";
+                        return false;
+                    }
+                }
+            }
+        }
+        std::cout << "PASS [ManualSDRPreview]: all 3 SDR x 2 HDR space combinations\n";
+    }
+
+    // 7. HUD overlay orientation (OFX bottom-up), HDR luminance safety, and renderWindow clipping
+    {
+        const int ow = 1920, oh = 1080;
+        const float bgPq = linearToPq(100.0f / 10000.0f);
+        std::vector<float> img(static_cast<size_t>(ow) * oh * 4);
+        for (int i = 0; i < ow * oh; ++i) {
+            img[static_cast<size_t>(i) * 4 + 0] = bgPq;
+            img[static_cast<size_t>(i) * 4 + 1] = bgPq;
+            img[static_cast<size_t>(i) * 4 + 2] = bgPq;
+            img[static_cast<size_t>(i) * 4 + 3] = 1.0f;
+        }
+
+        const OverlayRect bounds{0, 0, ow, oh};
+        drawSdrPreviewOverlayRgba(
+            img.data(), ow * 4 * static_cast<int>(sizeof(float)),
+            bounds, bounds, /*bottomUp=*/true,
+            "SDR PREVIEW (Plugin)",
+            "Auto SDR - P3 G2.2 @ 203 nits",
+            203.0f);
+
+        // In OFX bottom-up buffers, top-left is at high Y (near oh - 1) and low X.
+        int topLeftModified = 0;
+        float maxOverlayPq = 0.0f;
+        for (int y = oh - 120; y < oh; ++y) {
+            for (int x = 0; x < 900; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * ow + x) * 4;
+                if (std::fabs(img[idx] - bgPq) > 1e-4f ||
+                    std::fabs(img[idx + 1] - bgPq) > 1e-4f ||
+                    std::fabs(img[idx + 2] - bgPq) > 1e-4f) {
+                    ++topLeftModified;
+                }
+                maxOverlayPq = std::max(maxOverlayPq, std::max(img[idx], std::max(img[idx + 1], img[idx + 2])));
+            }
+        }
+        int bottomHalfModified = 0;
+        for (int y = 0; y < oh / 2; ++y) {
+            for (int x = 0; x < ow; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * ow + x) * 4;
+                if (std::fabs(img[idx] - bgPq) > 1e-6f) {
+                    ++bottomHalfModified;
+                }
+            }
+        }
+        const float maxAllowedPq = linearToPq(260.0f / 10000.0f);
+        if (topLeftModified < 1000 || bottomHalfModified != 0 || maxOverlayPq > maxAllowedPq) {
+            std::cerr << "FAIL [PreviewOverlay]: topLeftModified=" << topLeftModified
+                      << " bottomHalfModified=" << bottomHalfModified
+                      << " maxOverlayPq=" << maxOverlayPq << "\n";
+            return false;
+        }
+
+        // Tiny thumbnail must be safely skipped without touching pixels
+        std::vector<float> thumb(64 * 36 * 4, bgPq);
+        const OverlayRect tBounds{0, 0, 64, 36};
+        drawSdrPreviewOverlayRgba(
+            thumb.data(), 64 * 4 * static_cast<int>(sizeof(float)),
+            tBounds, tBounds, /*bottomUp=*/true,
+            "SDR PREVIEW (Plugin)", "Auto SDR", 203.0f);
+        for (float v : thumb) {
+            if (v != bgPq) {
+                std::cerr << "FAIL [PreviewOverlay]: tiny thumbnail was modified\n";
+                return false;
+            }
+        }
+        std::cout << "PASS [PreviewOverlay]: top-left OFX orientation + HDR luminance ("
+                  << topLeftModified << " px, maxPQ=" << maxOverlayPq << ")\n";
+    }
 
     return true;
 }

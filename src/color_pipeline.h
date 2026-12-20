@@ -40,10 +40,19 @@ struct ColorPipelineConfig {
     bool monoGainmap = false;      // Clamps tone curve <= 1.0 before max-channel scale
 };
 
+struct PreviewConfig {
+    ColorPipelineConfig color;
+    float diffuseWhiteNits = 203.0f;  // [50, 400], SDR-to-HDR preview diffuse white (preview only)
+};
+
 // Scalar transfer functions matching libultrahdr (gainmapmath.cpp) and color.py.
 // PQ signal [0, 1] <-> linear [0, 1] where 1.0 = 10,000 nits.
 float pqToLinear(float signal);
 float linearToPq(float linear);
+
+// Fast LUT-accelerated PQ transfer functions for interactive viewer preview & HUD rendering.
+float pqToLinearFast(float signal);
+float linearToPqFast(float linear);
 
 // Convert top-down interleaved float32 RGB (size = width * height * 3) from
 // configured HDR input space (BT.2020 PQ or Display P3 PQ) into Display P3 PQ
@@ -88,5 +97,29 @@ void copyOfxRgbaToTopDownRgb(
     int width,
     int height,
     std::vector<float>& dstRgb);
+
+// Render software-downconverted (Auto SDR, Display P3-D65 pure gamma 2.2) preview directly
+// from an RGBA float HDR buffer into an RGBA float buffer color-managed to
+// cfg.color.hdrInputSpace at cfg.diffuseWhiteNits. Supports arbitrary row strides.
+void renderAutoSdrPreviewRgba(
+    const void* srcRgbaPtr,
+    int srcRowBytes,
+    void* dstRgbaPtr,
+    int dstRowBytes,
+    int width,
+    int height,
+    const PreviewConfig& cfg);
+
+// Render dual-input manual SDR preview directly from an RGBA float SDR buffer into an
+// RGBA float buffer color-managed from cfg.color.sdrInputSpace to cfg.color.hdrInputSpace
+// at cfg.diffuseWhiteNits. Supports arbitrary row strides.
+void renderManualSdrPreviewRgba(
+    const void* sdrRgbaPtr,
+    int sdrRowBytes,
+    void* dstRgbaPtr,
+    int dstRowBytes,
+    int width,
+    int height,
+    const PreviewConfig& cfg);
 
 }  // namespace hdrgm
