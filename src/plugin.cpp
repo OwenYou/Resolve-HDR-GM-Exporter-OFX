@@ -13,6 +13,7 @@
 #include "ofxsMultiThread.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -127,6 +128,13 @@ void setStringIfChanged(OFX::StringParam* param, const std::string& value) {
     param->getValue(current);
     if (current != value) {
         param->setValue(value);
+    }
+}
+
+void setEnabledIfChanged(OFX::Param* param, bool enabled) {
+    if (!param) return;
+    if (param->getIsEnable() != enabled) {
+        param->setEnabled(enabled);
     }
 }
 
@@ -386,12 +394,17 @@ public:
         const OFX::IsIdentityArguments& args,
         OFX::Clip*& identityClip,
         double& identityTime) override;
+    void getClipPreferences(OFX::ClipPreferencesSetter& clipPreferences) override;
+    void beginEdit() override;
     void changedParam(const OFX::InstanceChangedArgs& args, const std::string& paramName) override;
     void changedClip(const OFX::InstanceChangedArgs& args, const std::string& clipName) override;
 
     void refreshStatusFromMainThread();
 
 private:
+    int currentClipConnectionMask() const;
+    void checkClipConnectionChange();
+    bool hasUiParamDiff() const;
     void updateParamVisibilityAndEnabled();
     bool isPreviewAllowed(CaptureMode mode) const;
     bool isSdrPreviewActive() const;
@@ -400,6 +413,7 @@ private:
     bool hasStatusDiff() const;
     void applyStatusSnapshot();
     void syncStatusUi(const std::string& overrideMsg = {});
+    static void refreshAllLiveInstancesOnMainThread();
     static void postStatusRefreshToMainThread();
     hdrgm::ExportConfig readExportConfig(double time) const;
     hdrgm::PreviewConfig readPreviewConfig(double time) const;
@@ -452,6 +466,7 @@ private:
 
     std::mutex m_RequestMutex;
     PendingRequest m_Pending;
+    std::atomic<int> m_LastObservedClipMask{-1};
 
     std::shared_ptr<LifeGuard> m_LifeGuard = std::make_shared<LifeGuard>();
 };
@@ -500,9 +515,16 @@ GainMapExporterPlugin::GainMapExporterPlugin(OfxImageEffectHandle handle)
 
     m_TriggerNonce = fetchIntParam(kParamTriggerNonce);
 
+    hdrgm::tryEnsureMainThreadDispatcherIfGuiThread();
+
+    bool startPoll = false;
     {
         std::lock_guard<std::mutex> lock(gInstancesMutex);
+        startPoll = gLiveInstances.empty();
         gLiveInstances.push_back(LiveInstanceEntry{this, m_LifeGuard});
+    }
+    if (startPoll) {
+        hdrgm::setMainThreadPollCallback(&GainMapExporterPlugin::refreshAllLiveInstancesOnMainThread, 150);
     }
 
     updateParamVisibilityAndEnabled();
@@ -514,6 +536,7 @@ GainMapExporterPlugin::~GainMapExporterPlugin() {
         std::lock_guard<std::mutex> lock(m_LifeGuard->mutex);
         m_LifeGuard->alive = false;
     }
+    bool stopPoll = false;
     {
         std::lock_guard<std::mutex> lock(gInstancesMutex);
         gLiveInstances.erase(
@@ -522,6 +545,23 @@ GainMapExporterPlugin::~GainMapExporterPlugin() {
                 gLiveInstances.end(),
                 [this](const LiveInstanceEntry& e) { return e.plugin == this; }),
             gLiveInstances.end());
+        stopPoll = gLiveInstances.empty();
+    }
+    if (stopPoll) {
+        hdrgm::setMainThreadPollCallback({}, 0);
+    }
+}
+
+int GainMapExporterPlugin::currentClipConnectionMask() const {
+    return ((m_SrcClip && m_SrcClip->isConnected()) ? 1 : 0) |
+           ((m_SdrClip && m_SdrClip->isConnected()) ? 2 : 0);
+}
+
+void GainMapExporterPlugin::checkClipConnectionChange() {
+    const int mask = currentClipConnectionMask();
+    const int prev = m_LastObservedClipMask.exchange(mask, std::memory_order_acq_rel);
+    if (prev != mask) {
+        postStatusRefreshToMainThread();
     }
 }
 
@@ -563,7 +603,41 @@ void GainMapExporterPlugin::invalidatePreviewCache() {
     m_TriggerNonce->setValue(nextNonce);
 }
 
+bool GainMapExporterPlugin::hasUiParamDiff() const {
+    const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
+    const bool isAutoSdr = (mode == CaptureMode::HdrOnlyAutoSdr);
+    const bool isManual = !isAutoSdr;
+    const bool sdrClipConnected = (m_SdrClip && m_SdrClip->isConnected());
+    const bool previewAllowed = isPreviewAllowed(mode);
+
+    const auto hdrSpace = static_cast<hdrgm::HdrInputSpace>(getChoiceValue(m_HdrInputSpace));
+    const auto toneMap = static_cast<hdrgm::ToneMapAlgorithm>(getChoiceValue(m_ToneMap));
+    const bool monoGainmap = m_MonoGainmap->getValue();
+
+    auto enabledDiffers = [](const OFX::Param* param, bool expected) {
+        return param && (param->getIsEnable() != expected);
+    };
+
+    if (!previewAllowed && m_PreviewSdr && m_PreviewSdr->getValue()) {
+        return true;
+    }
+    return enabledDiffers(m_PreviewSdr, previewAllowed) ||
+           enabledDiffers(m_PreviewDiffuseWhite, previewAllowed) ||
+           enabledDiffers(m_CaptureHdrBtn, isManual) ||
+           enabledDiffers(m_CaptureSdrBtn, isManual) ||
+           enabledDiffers(m_AutoExportOnSdr, isManual && !sdrClipConnected) ||
+           enabledDiffers(m_SdrInputSpace, isManual) ||
+           enabledDiffers(m_GamutMapping, hdrSpace == hdrgm::HdrInputSpace::BT2020_PQ) ||
+           enabledDiffers(m_ToneMap, isAutoSdr) ||
+           enabledDiffers(m_SdrTmWhite, isAutoSdr) ||
+           enabledDiffers(m_RcmAdaptation, isAutoSdr && toneMap == hdrgm::ToneMapAlgorithm::RcmDrt) ||
+           enabledDiffers(m_BwSdr, isAutoSdr && !monoGainmap) ||
+           enabledDiffers(m_ForceRgbMeta, !monoGainmap);
+}
+
 void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
+    m_LastObservedClipMask.store(currentClipConnectionMask(), std::memory_order_release);
+
     const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
     const bool isAutoSdr = (mode == CaptureMode::HdrOnlyAutoSdr);
     const bool isManual = !isAutoSdr;
@@ -579,30 +653,26 @@ void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
     if (!previewAllowed && m_PreviewSdr && m_PreviewSdr->getValue()) {
         m_PreviewSdr->setValue(false);
     }
-    if (m_PreviewSdr) {
-        m_PreviewSdr->setEnabled(previewAllowed);
-    }
-    if (m_PreviewDiffuseWhite) {
-        m_PreviewDiffuseWhite->setEnabled(previewAllowed);
-    }
+    setEnabledIfChanged(m_PreviewSdr, previewAllowed);
+    setEnabledIfChanged(m_PreviewDiffuseWhite, previewAllowed);
 
     // Manual capture buttons: useful when Manual mode is active and secondary clip is not wired
-    m_CaptureHdrBtn->setEnabled(isManual);
-    m_CaptureSdrBtn->setEnabled(isManual);
-    m_AutoExportOnSdr->setEnabled(isManual && !sdrClipConnected);
-    m_SdrInputSpace->setEnabled(isManual);
+    setEnabledIfChanged(m_CaptureHdrBtn, isManual);
+    setEnabledIfChanged(m_CaptureSdrBtn, isManual);
+    setEnabledIfChanged(m_AutoExportOnSdr, isManual && !sdrClipConnected);
+    setEnabledIfChanged(m_SdrInputSpace, isManual);
 
     // Gamut mapping only applies to BT.2020 PQ -> Display P3 PQ
-    m_GamutMapping->setEnabled(hdrSpace == hdrgm::HdrInputSpace::BT2020_PQ);
+    setEnabledIfChanged(m_GamutMapping, hdrSpace == hdrgm::HdrInputSpace::BT2020_PQ);
 
     // Auto SDR Tone Mapping controls
-    m_ToneMap->setEnabled(isAutoSdr);
-    m_SdrTmWhite->setEnabled(isAutoSdr);
-    m_RcmAdaptation->setEnabled(isAutoSdr && toneMap == hdrgm::ToneMapAlgorithm::RcmDrt);
-    m_BwSdr->setEnabled(isAutoSdr && !monoGainmap);
+    setEnabledIfChanged(m_ToneMap, isAutoSdr);
+    setEnabledIfChanged(m_SdrTmWhite, isAutoSdr);
+    setEnabledIfChanged(m_RcmAdaptation, isAutoSdr && toneMap == hdrgm::ToneMapAlgorithm::RcmDrt);
+    setEnabledIfChanged(m_BwSdr, isAutoSdr && !monoGainmap);
 
     // Encoding flags mutual exclusion
-    m_ForceRgbMeta->setEnabled(!monoGainmap);
+    setEnabledIfChanged(m_ForceRgbMeta, !monoGainmap);
 }
 
 bool GainMapExporterPlugin::hasStatusDiff() const {
@@ -629,11 +699,18 @@ void GainMapExporterPlugin::applyStatusSnapshot() {
 
 void GainMapExporterPlugin::refreshStatusFromMainThread() {
     try {
-        if (!hasStatusDiff()) {
+        const bool statusDiff = hasStatusDiff();
+        const bool uiDiff = hasUiParamDiff();
+        if (!statusDiff && !uiDiff) {
             return;
         }
         beginEditBlock("Status");
-        applyStatusSnapshot();
+        if (statusDiff) {
+            applyStatusSnapshot();
+        }
+        if (uiDiff) {
+            updateParamVisibilityAndEnabled();
+        }
         endEditBlock();
     } catch (...) {
         // Never allow host parameter exceptions to escape the GUI message loop.
@@ -647,27 +724,32 @@ void GainMapExporterPlugin::syncStatusUi(const std::string& overrideMsg) {
     applyStatusSnapshot();
 }
 
-void GainMapExporterPlugin::postStatusRefreshToMainThread() {
+void GainMapExporterPlugin::refreshAllLiveInstancesOnMainThread() {
     std::vector<LiveInstanceEntry> snapshot;
     {
         std::lock_guard<std::mutex> lock(gInstancesMutex);
         snapshot = gLiveInstances;
     }
-    if (snapshot.empty()) {
-        return;
-    }
-    hdrgm::postToMainThread([snapshot = std::move(snapshot)]() {
-        for (const auto& entry : snapshot) {
-            if (!entry.plugin || !entry.guard) {
-                continue;
-            }
-            std::lock_guard<std::mutex> lock(entry.guard->mutex);
-            if (!entry.guard->alive) {
-                continue;
-            }
-            entry.plugin->refreshStatusFromMainThread();
+    for (const auto& entry : snapshot) {
+        if (!entry.plugin || !entry.guard) {
+            continue;
         }
-    });
+        std::lock_guard<std::mutex> lock(entry.guard->mutex);
+        if (!entry.guard->alive) {
+            continue;
+        }
+        entry.plugin->refreshStatusFromMainThread();
+    }
+}
+
+void GainMapExporterPlugin::postStatusRefreshToMainThread() {
+    {
+        std::lock_guard<std::mutex> lock(gInstancesMutex);
+        if (gLiveInstances.empty()) {
+            return;
+        }
+    }
+    hdrgm::postToMainThread(&GainMapExporterPlugin::refreshAllLiveInstancesOnMainThread);
 }
 
 hdrgm::ExportConfig GainMapExporterPlugin::readExportConfig(double time) const {
@@ -734,10 +816,21 @@ void GainMapExporterPlugin::runExportSync(
     }
 }
 
+void GainMapExporterPlugin::getClipPreferences(OFX::ClipPreferencesSetter& /*clipPreferences*/) {
+    hdrgm::tryEnsureMainThreadDispatcherIfGuiThread();
+    checkClipConnectionChange();
+}
+
+void GainMapExporterPlugin::beginEdit() {
+    hdrgm::tryEnsureMainThreadDispatcherIfGuiThread();
+    updateParamVisibilityAndEnabled();
+}
+
 bool GainMapExporterPlugin::isIdentity(
     const OFX::IsIdentityArguments& args,
     OFX::Clip*& identityClip,
     double& identityTime) {
+    checkClipConnectionChange();
     {
         std::lock_guard<std::mutex> lock(m_RequestMutex);
         if (m_Pending.op != PendingOp::None) {
@@ -753,6 +846,7 @@ bool GainMapExporterPlugin::isIdentity(
 }
 
 void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
+    checkClipConnectionChange();
     if (m_DstClip->getPixelDepth() != OFX::eBitDepthFloat ||
         m_DstClip->getPixelComponents() != OFX::ePixelComponentRGBA) {
         OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
@@ -919,7 +1013,9 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
 void GainMapExporterPlugin::changedClip(
     const OFX::InstanceChangedArgs& /*args*/,
     const std::string& /*clipName*/) {
+    hdrgm::ensureMainThreadDispatcher();
     updateParamVisibilityAndEnabled();
+    postStatusRefreshToMainThread();
 }
 
 void GainMapExporterPlugin::changedParam(

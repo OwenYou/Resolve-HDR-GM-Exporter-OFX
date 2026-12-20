@@ -89,9 +89,9 @@ constexpr const char* kHintPreviewSdr =
     "In HDR Only mode, previews the software tone-mapped SDR result (Display P3 G2.2). "
     "In Manual HDR + SDR mode, available only when both HDR and SDR Input clips are connected.";
 
-constexpr const char* kLabelPreviewDiffuseWhite = "Diffuse White (Preview Only)";
+constexpr const char* kLabelPreviewDiffuseWhite = "Preview White (nits)";
 constexpr const char* kShortPreviewDiffuseWhite = "Preview White";
-constexpr const char* kLongPreviewDiffuseWhite = "SDR Preview Diffuse White in nits (Preview Only)";
+constexpr const char* kLongPreviewDiffuseWhite = "SDR Preview Diffuse White (nits, Preview Only)";
 constexpr const char* kHintPreviewDiffuseWhite =
     "Diffuse white luminance in nits (50..400, default 203 nits per ITU-R BT.2408) used to "
     "color-manage the SDR preview into the HDR input space. Preview only - does not affect "
