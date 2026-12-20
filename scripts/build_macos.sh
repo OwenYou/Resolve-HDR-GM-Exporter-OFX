@@ -14,12 +14,15 @@ if [ ! -f "$JPEG_ROOT/lib/libjpeg.a" ]; then
     fi
 fi
 
+MACOS_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+
 GENERATOR_FLAG=""
 command -v ninja >/dev/null 2>&1 && GENERATOR_FLAG="-G Ninja"
 
-echo "=== Configuring HDRGainMapExporter OFX (macOS Release, JPEG_ROOT=$JPEG_ROOT) ==="
+echo "=== Configuring HDRGainMapExporter OFX (macOS Release, minOS=$MACOS_DEPLOYMENT_TARGET, JPEG_ROOT=$JPEG_ROOT) ==="
 cmake $GENERATOR_FLAG \
     -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOS_DEPLOYMENT_TARGET" \
     -DJPEG_ROOT="$JPEG_ROOT" \
     -S "$ROOT" \
     -B "$BUILD_DIR"
@@ -35,6 +38,13 @@ nm -gU "$BUILD_DIR/HDRGainMapExporter.ofx.bundle/Contents/MacOS/HDRGainMapExport
 
 echo "=== Verifying exported symbols (ZH) ==="
 nm -gU "$BUILD_DIR/HDRGainMapExporter_ZH.ofx.bundle/Contents/MacOS/HDRGainMapExporter_ZH.ofx"
+
+if command -v vtool >/dev/null 2>&1; then
+    echo "=== Verifying Mach-O deployment target (EN) ==="
+    vtool -show-build "$BUILD_DIR/HDRGainMapExporter.ofx.bundle/Contents/MacOS/HDRGainMapExporter.ofx"
+    echo "=== Verifying Mach-O deployment target (ZH) ==="
+    vtool -show-build "$BUILD_DIR/HDRGainMapExporter_ZH.ofx.bundle/Contents/MacOS/HDRGainMapExporter_ZH.ofx"
+fi
 
 echo "=== Build complete ==="
 echo "Bundles (can be installed individually or side-by-side):"
