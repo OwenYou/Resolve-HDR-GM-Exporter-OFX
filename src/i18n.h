@@ -80,22 +80,26 @@ constexpr const char* kHintStatusSdr = HDRGM_TR(
     "Resolution and frame index of the cached SDR slot.",
     "已缓存 SDR 帧的分辨率与帧号。");
 
-// Preview controls in Status group (English only until feature set is finalized)
-constexpr const char* kLabelPreviewSdr = "Preview SDR";
-constexpr const char* kShortPreviewSdr = "Preview SDR";
-constexpr const char* kLongPreviewSdr = "Preview SDR in HDR Space";
-constexpr const char* kHintPreviewSdr =
+// Preview controls in Status group
+constexpr const char* kLabelPreviewSdr = HDRGM_TR("Preview SDR", "预览 SDR");
+constexpr const char* kShortPreviewSdr = HDRGM_TR("Preview SDR", "预览 SDR");
+constexpr const char* kLongPreviewSdr = HDRGM_TR("Preview SDR in HDR Space", "在 HDR 空间预览 SDR");
+constexpr const char* kHintPreviewSdr = HDRGM_TR(
     "Toggle viewer between HDR passthrough (unchecked) and color-managed SDR preview (checked). "
     "In HDR Only mode, previews the software tone-mapped SDR result (Display P3 G2.2). "
-    "In Manual HDR + SDR mode, available only when both HDR and SDR Input clips are connected.";
+    "In Manual HDR + SDR mode, available only when both HDR and SDR Input clips are connected.",
+    "在 HDR 直通（未勾选）与色彩管理后的 SDR 预览（勾选）之间切换显示。仅 HDR 模式下预览软件影调映射生成的 SDR 预期效果（Display P3 G2.2）；手动 HDR + SDR 模式下仅当 HDR 与 SDR Input 双输入端口均连接时可用。");
 
-constexpr const char* kLabelPreviewDiffuseWhite = "Preview White (nits)";
-constexpr const char* kShortPreviewDiffuseWhite = "Preview White";
-constexpr const char* kLongPreviewDiffuseWhite = "SDR Preview Diffuse White (nits, Preview Only)";
-constexpr const char* kHintPreviewDiffuseWhite =
+constexpr const char* kLabelPreviewDiffuseWhite = HDRGM_TR("Preview White (nits)", "预览漫射白 (nits)");
+constexpr const char* kShortPreviewDiffuseWhite = HDRGM_TR("Preview White", "预览漫射白");
+constexpr const char* kLongPreviewDiffuseWhite = HDRGM_TR(
+    "SDR Preview Diffuse White (nits, Preview Only)",
+    "SDR 预览漫射白亮度 (nits，仅对预览生效)");
+constexpr const char* kHintPreviewDiffuseWhite = HDRGM_TR(
     "Diffuse white luminance in nits (50..400, default 203 nits per ITU-R BT.2408) used to "
     "color-manage the SDR preview into the HDR input space. Preview only - does not affect "
-    "exported GainMap JPEGs.";
+    "exported GainMap JPEGs.",
+    "用于将 SDR 预览画面色彩管理至 HDR 输入空间的漫射白亮度（50..400 nit，默认 203 nit，遵循 ITU-R BT.2408）。仅对预览生效，不影响导出的 GainMap JPEG 文件。");
 
 // Output Settings group
 constexpr const char* kGroupOutput = HDRGM_TR("Output Settings", "输出设置");

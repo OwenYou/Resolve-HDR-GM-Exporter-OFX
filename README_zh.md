@@ -10,7 +10,12 @@
 
 ## 核心特性
 
-- **正常回放零开销**：空闲时通过 OpenFX `isIdentity()` 直接透传，正常回放与调色期间不发生任何 GPU↔CPU 数据拷贝，仅在主动点击采集或导出的单帧上读取像素数据。
+- **正常回放零开销**：空闲（HDR 直通）时通过 OpenFX `isIdentity()` 直接透传，正常回放与调色期间不发生任何 GPU↔CPU 数据拷贝；仅在主动采集/导出单帧或主动开启 `预览 SDR` 时进行 CPU 处理。
+- **色彩管理 HDR / SDR 预览切换**：
+  - 在 **状态** 分栏中可直接勾选 **预览 SDR** 快速切换（不随工程持久化，重开工程自动恢复 HDR 直通，防止误烘入成片）。
+  - `仅 HDR（自动生成 SDR）` 模式下实时监看软件影调映射生成的 SDR 预期效果（Display P3-D65 G2.2），并色彩管理至当前 `HDR 输入空间`（`BT.2020 PQ` 或 `Display P3 PQ`）。
+  - `手动 HDR + SDR` 模式下仅当 HDR 主输入与 `SDR Input` 双输入端口均连接时自动启用，按所选 `SDR 输入空间` 进行色彩管理预览，断开连线时即刻自动回退并置灰。
+  - 支持自由调节 **预览漫射白 (nits)**（`50–400 nit`，默认 `203 nit`，遵循 ITU-R BT.2408，仅对预览生效），并在画面左上角叠加半透明 HDR 安全亮度 HUD 徽章（`SDR PREVIEW (Plugin)`），避免与原生 HDR 画面混淆。
 - **纯 C++17 色彩管线**（零 OpenColorIO / Python 依赖）：
   - **HDR 输入**：支持 `BT.2020 PQ`（经 **ACES 1.3 色域压缩** 或 **直接裁切 (Clip)** 映射至 Display P3 PQ）以及 `Display P3 PQ`（直通）。
   - **模式 1 — `仅 HDR（自动生成 SDR）`**：采用最大通道保色相影调映射自动生成 Display P3 纯 γ2.2 SDR 底图，支持 **`RCM DRT`**（默认）、`Reinhard`、`Clip`，并提供 `SDR 映射白点`、`RCM 适应亮度`、`黑白 SDR 底图` 与 `单通道亮度 GainMap` 选项。
@@ -47,14 +52,16 @@
 | **采集 SDR 后自动导出** | `关闭` | 当 HDR 缓存已有图像时，点击 **采集 SDR** 后立即自动导出。 |
 | **清空缓存** | 按钮 | 释放内存中已缓存的 HDR 与 SDR 帧。 |
 
-### 状态（只读分栏）
+### 状态
 
-| 标签 | 说明 |
-| :--- | :--- |
-| **当前状态** | 当前采集/导出状态、保存结果（分辨率、文件大小、耗时）或错误信息。 |
-| **最近文件** | 最近一次导出的 `.uhdr.jpg` 文件名（尚未导出时为 `-`）。 |
-| **HDR 缓存** | 已缓存 HDR 帧的分辨率与帧号（未采集时为 `空`）。 |
-| **SDR 缓存** | 已缓存 SDR 帧的分辨率与帧号（未采集时为 `空`）。 |
+| 参数 / 标签 | 默认值 | 说明 |
+| :--- | :--- | :--- |
+| **当前状态** | 只读 | 当前采集/导出状态、保存结果（分辨率、文件大小、耗时）或错误信息。 |
+| **最近文件** | 只读 | 最近一次导出的 `.uhdr.jpg` 文件名（尚未导出时为 `-`）。 |
+| **HDR 缓存** | 只读 | 已缓存 HDR 帧的分辨率与帧号（未采集时为 `空`）。 |
+| **SDR 缓存** | 只读 | 已缓存 SDR 帧的分辨率与帧号（未采集时为 `空`）。 |
+| **预览 SDR** | `关闭`（不持久化） | 在 HDR 直通与带左上角 HUD 徽章的色彩管理 SDR 预览间切换；`手动 HDR + SDR` 模式下需双输入端口同时连接才可用。 |
+| **预览漫射白 (nits)** | `203` | SDR 预览映射至 HDR 输入空间的漫射白亮度（`50–400 nit`，ITU-R BT.2408）。**仅对预览生效**，不影响导出的 GainMap JPEG 文件。 |
 
 ### 输出设置
 
@@ -156,7 +163,8 @@ build-win64\test_pipeline.exe
 - `src/build_info.h`、`cmake/version_config.h.in`、`cmake/generate_build_info.cmake`：统一的语义化版本号（`major.minor.bugfix`）及构建期秒级时间戳与 Git 提交哈希生成脚本。
 - `src/i18n.h`：编译期中/英双语字符串表与独立插件标识符定义（`HDRGM_LANG_ZH=0|1`）。
 - `src/plugin.h`、`src/plugin.cpp`：OpenFX 插件入口、参数界面、`isIdentity()` 透传、缩略图/代理保护、全实例状态同步与只读“关于”分栏。
-- `src/color_pipeline.h`、`src/color_pipeline.cpp`：多线程 C++17 色彩管线（PQ EOTF/OETF、Bradford 色适应矩阵、ACES 1.3 RGC、`RCM DRT` / `Reinhard` / `Clip`、RGBA1010102 与 RGBA8888 打包）。
+- `src/color_pipeline.h`、`src/color_pipeline.cpp`：多线程 C++17 色彩管线（PQ EOTF/OETF、LUT 加速 SDR-to-HDR 预览色彩管理、Bradford 色适应矩阵、ACES 1.3 RGC、`RCM DRT` / `Reinhard` / `Clip`、RGBA1010102 与 RGBA8888 打包）。
+- `src/preview_overlay.h`、`src/preview_overlay.cpp`：分辨率自适应左上角 HUD 徽章渲染模块（PQ 线性光域安全亮度绘制）。
 - `src/uhdr_exporter.h`、`src/uhdr_exporter.cpp`：API-1 `libultrahdr` 编码封装与 UTF-8 文件写入。
 - `src/frame_cache.h`、`src/frame_cache.cpp`：进程级线程安全 HDR/SDR 单帧缓存与原子 `StatusSnapshot`。
 - `src/file_dialog*`：Windows（`IFileOpenDialog` / `ShellExecuteW`）与 macOS（`NSOpenPanel` / `NSWorkspace`）原生文件夹选择与定位。

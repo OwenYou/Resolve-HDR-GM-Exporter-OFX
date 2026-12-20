@@ -10,7 +10,12 @@ A single build produces **both English and Simplified Chinese bundles** with dis
 
 ## Features
 
-- **Zero playback overhead**: Uses OpenFX `isIdentity()` passthrough whenever idle—no GPU↔CPU transfers occur during normal playback or grading. Only the single frame you capture or export is pulled to CPU.
+- **Zero playback overhead**: Uses OpenFX `isIdentity()` passthrough whenever idle (HDR view)—no GPU↔CPU transfers occur during normal playback or grading. Only the single frame you capture/export (or frames rendered while `Preview SDR` is enabled) is processed on CPU.
+- **Color-managed HDR / SDR preview toggle**:
+  - Toggle **Preview SDR** directly inside the **Status** panel (non-persistent so reopening a project defaults safely back to HDR passthrough).
+  - In `HDR Only (Auto SDR)` mode, previews the live software tone-mapped SDR result (Display P3-D65 G2.2) color-managed into the configured `HDR Input Space` (`BT.2020 PQ` or `Display P3 PQ`).
+  - In `Manual HDR + SDR` mode, automatically enables when both `Source` (HDR) and `SDR Input` clips are connected and previews the wired SDR input according to `SDR Input Space` (automatically falling back to HDR passthrough if disconnected).
+  - Configurable **Preview White (nits)** diffuse white reference (`50–400 nits`, default `203 nits` per ITU-R BT.2408, preview only) and a top-left translucent HDR-safe HUD overlay (`SDR PREVIEW (Plugin)`) so preview frames are never confused with native HDR output.
 - **Pure C++17 color pipeline** (zero OpenColorIO / Python dependency):
   - **HDR input**: `BT.2020 PQ` (with **ACES 1.3 Reference Gamut Compression** or **Clip** → Display P3 PQ) or `Display P3 PQ` (passthrough).
   - **Mode 1 — `HDR Only (Auto SDR)`**: Generates Display P3 pure-γ2.2 SDR automatically via max-channel hue-preserving **`RCM DRT`** (default), `Reinhard`, or `Clip` tone mapping, with `SDR TM White`, `RCM Adaptation`, `B&W SDR Base`, and `Mono Gainmap` support.
@@ -47,14 +52,16 @@ A single build produces **both English and Simplified Chinese bundles** with dis
 | **Auto Export After Capture SDR** | `Off` | When an HDR frame is already cached, clicking **Capture SDR** immediately exports. |
 | **Clear Cache** | Button | Release cached HDR and SDR frames from memory. |
 
-### Status (Read-Only)
+### Status
 
-| Label | Description |
-| :--- | :--- |
-| **State** | Current capture / export state, saved image size & timing, or error message. |
-| **Last File** | Filename of the most recent `.uhdr.jpg` export (`-` when none yet). |
-| **HDR Slot** | Resolution and frame index of the cached HDR slot (`Empty` when unset). |
-| **SDR Slot** | Resolution and frame index of the cached SDR slot (`Empty` when unset). |
+| Parameter / Label | Default | Description |
+| :--- | :--- | :--- |
+| **State** | Read-only | Current capture / export state, saved image size & timing, or error message. |
+| **Last File** | Read-only | Filename of the most recent `.uhdr.jpg` export (`-` when none yet). |
+| **HDR Slot** | Read-only | Resolution and frame index of the cached HDR slot (`Empty` when unset). |
+| **SDR Slot** | Read-only | Resolution and frame index of the cached SDR slot (`Empty` when unset). |
+| **Preview SDR** | `Off` (Non-persistent) | Toggle between HDR passthrough and color-managed SDR preview with top-left HUD badge. In `Manual HDR + SDR` mode, requires both HDR and `SDR Input` clips connected. |
+| **Preview White (nits)** | `203` | Reference diffuse white (`50–400 nits`, ITU-R BT.2408) for SDR-to-HDR preview color management. **Preview only** — does not affect exported GainMap JPEGs. |
 
 ### Output Settings
 
@@ -156,7 +163,8 @@ build-win64\test_pipeline.exe
 - `src/build_info.h`, `cmake/version_config.h.in`, `cmake/generate_build_info.cmake`: Unified SemVer (`major.minor.bugfix`) and per-build second-precision build timestamp & Git commit hash generator.
 - `src/i18n.h`: Compile-time English / Simplified Chinese string table and distinct plugin identifiers (`HDRGM_LANG_ZH=0|1`).
 - `src/plugin.h`, `src/plugin.cpp`: OpenFX plugin entry, UI parameters, `isIdentity()` passthrough, thumbnail/proxy guards, live-instance status sync, and read-only About section.
-- `src/color_pipeline.h`, `src/color_pipeline.cpp`: Multi-threaded C++17 color math (PQ EOTF/OETF, Bradford CAT matrices, ACES 1.3 RGC, `RCM DRT` / `Reinhard` / `Clip`, RGBA1010102 & RGBA8888 packing).
+- `src/color_pipeline.h`, `src/color_pipeline.cpp`: Multi-threaded C++17 color math (PQ EOTF/OETF, LUT-accelerated SDR-to-HDR preview color management, Bradford CAT matrices, ACES 1.3 RGC, `RCM DRT` / `Reinhard` / `Clip`, RGBA1010102 & RGBA8888 packing).
+- `src/preview_overlay.h`, `src/preview_overlay.cpp`: Resolution-adaptive top-left HUD badge renderer in PQ linear light for SDR preview indication.
 - `src/uhdr_exporter.h`, `src/uhdr_exporter.cpp`: API-1 `libultrahdr` encoder wrapper and UTF-8 file writer.
 - `src/frame_cache.h`, `src/frame_cache.cpp`: Process-wide thread-safe HDR/SDR single-frame cache and atomic `StatusSnapshot`.
 - `src/file_dialog*`: Native Windows (`IFileOpenDialog` / `ShellExecuteW`) and macOS (`NSOpenPanel` / `NSWorkspace`) folder picker & reveal helpers.
