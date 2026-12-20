@@ -1,6 +1,11 @@
 @echo off
 setlocal EnableExtensions
 
+:: Ensure UTF-8 console code page and English MSVC diagnostics (when installed)
+:: so Ninja's /showIncludes dependency tracking matches cl.exe output reliably.
+chcp 65001 >nul 2>&1
+set "VSLANG=1033"
+
 set "SCRIPT_DIR=%~dp0"
 for %%I in ("%SCRIPT_DIR%..") do set "ROOT=%%~fI"
 
@@ -25,7 +30,14 @@ set "NINJA_BIN=C:\Program Files\Microsoft Visual Studio\18\Community\Common7\IDE
 if exist "%NINJA_BIN%\ninja.exe" set "PATH=%NINJA_BIN%;%PATH%"
 
 set "JPEG_ARG="
-if not "%~1"=="" set "JPEG_ARG=-DJPEG_ROOT=%~1"
+set "CLEAN_FLAG="
+for %%A in (%*) do (
+    if /I "%%~A"=="--clean" (
+        set "CLEAN_FLAG=--clean-first"
+    ) else (
+        set "JPEG_ARG=-DJPEG_ROOT=%%~A"
+    )
+)
 
 set "BUILD_DIR=%ROOT%\build-win64"
 
@@ -40,7 +52,7 @@ cmake -G Ninja ^
 if errorlevel 1 exit /b 1
 
 echo === Building ===
-cmake --build "%BUILD_DIR%" --config Release
+cmake --build "%BUILD_DIR%" --config Release %CLEAN_FLAG%
 if errorlevel 1 exit /b 1
 
 echo === Running C++ self-tests ===
