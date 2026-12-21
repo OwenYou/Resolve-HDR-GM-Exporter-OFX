@@ -6,3 +6,22 @@ out/
 .DS_Store
 *.uhdr.jpg
 *.f32
+
+# Local test photos (RAW / HEIC / JPEG / TIFF) under tests/
+tests/*.[dD][nN][gG]
+tests/*.[cC][rR]2
+tests/*.[cC][rR]3
+tests/*.[aA][rR][wW]
+tests/*.[rR][aA][fF]
+tests/*.[nN][eE][fF]
+tests/*.[oO][rR][fF]
+tests/*.[rR][wW]2
+tests/*.[pP][eE][fF]
+tests/*.[sS][rR][wW]
+tests/*.[hH][eE][iI][cC]
+tests/*.[hH][eE][iI][fF]
+tests/*.[aA][vV][iI][fF]
+tests/*.[jJ][pP][gG]
+tests/*.[jJ][pP][eE][gG]
+tests/*.[tT][iI][fF]
+tests/*.[tT][iI][fF][fF]
