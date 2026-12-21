@@ -516,7 +516,11 @@ std::string formatConciseExifSummary(const Exiv2::ExifData& cleaned, bool zhLabe
 
 std::string extractFilenameStemUtf8(const std::string& pathUtf8) {
     if (pathUtf8.empty()) return {};
-    const std::filesystem::path p = utf8ToPath(pathUtf8);
+    // Normalize Windows backslashes so both '/' and '\' separators extract the same stem on every OS.
+    // Replacing ASCII '\' (0x5C) is UTF-8 safe because multi-byte sequences only contain bytes >= 0x80.
+    std::string normalized = pathUtf8;
+    std::replace(normalized.begin(), normalized.end(), '\\', '/');
+    const std::filesystem::path p = utf8ToPath(normalized);
     const std::filesystem::path stem = p.stem();
 #ifdef _WIN32
     return wideToUtf8(stem.wstring());

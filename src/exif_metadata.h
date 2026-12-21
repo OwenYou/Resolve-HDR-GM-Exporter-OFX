@@ -31,7 +31,8 @@ bool buildCleanExifForJpegExport(
     int* outTagCount = nullptr);
 
 // Extract UTF-8 filename stem (without directory or extension) from a UTF-8 path.
-// E.g. "D:\Photos\L1013364.DNG" -> "L1013364". Returns empty string if path is empty.
+// Handles both '/' and '\' path separators consistently on Windows and macOS.
+// Returns empty string if path is empty or ends with a directory separator.
 std::string extractFilenameStemUtf8(const std::string& pathUtf8);
 
 }  // namespace hdrgm

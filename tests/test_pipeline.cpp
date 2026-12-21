@@ -509,8 +509,17 @@ bool runSelfTests() {
 
     // 8. Exiv2 EXIF extraction, sanitization, and UltraHDR round-trip embedding self-test
     {
-        if (extractFilenameStemUtf8("D:\\Photos\\L1013364.DNG") != "L1013364" ||
-            extractFilenameStemUtf8("/Users/test/IMG_0001.CR3") != "IMG_0001" ||
+        const std::string nativeSamplePath =
+            (std::filesystem::temp_directory_path() / "sample_photos" / "SAMPLE_0001.DNG").string();
+        const std::string posixSamplePath = "media/photos/IMG_0001.CR3";
+        const std::string windowsSamplePath = "media\\photos\\IMG_0002.ARW";
+        const std::string mixedSamplePath = "media/sub\\IMG_0003.NEF";
+        if (extractFilenameStemUtf8(nativeSamplePath) != "SAMPLE_0001" ||
+            extractFilenameStemUtf8(posixSamplePath) != "IMG_0001" ||
+            extractFilenameStemUtf8(windowsSamplePath) != "IMG_0002" ||
+            extractFilenameStemUtf8(mixedSamplePath) != "IMG_0003" ||
+            !extractFilenameStemUtf8("media/photos/").empty() ||
+            !extractFilenameStemUtf8("media\\photos\\").empty() ||
             !extractFilenameStemUtf8("").empty()) {
             std::cerr << "FAIL [ExifMetadata]: extractFilenameStemUtf8 mismatch\n";
             return false;
