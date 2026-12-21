@@ -396,6 +396,52 @@ bool runSelfTests() {
         }
         std::cout << "PASS [PreviewOverlay]: top-left OFX orientation + HDR luminance ("
                   << topLeftModified << " px, maxPQ=" << maxOverlayPq << ")\n";
+
+        // Centered warning/error alert overlay check
+        std::vector<float> alertImg(static_cast<size_t>(ow) * oh * 4);
+        for (int i = 0; i < ow * oh; ++i) {
+            alertImg[static_cast<size_t>(i) * 4 + 0] = bgPq;
+            alertImg[static_cast<size_t>(i) * 4 + 1] = bgPq;
+            alertImg[static_cast<size_t>(i) * 4 + 2] = bgPq;
+            alertImg[static_cast<size_t>(i) * 4 + 3] = 1.0f;
+        }
+        drawCenterAlertOverlayRgba(
+            alertImg.data(), ow * 4 * static_cast<int>(sizeof(float)),
+            bounds, bounds, /*bottomUp=*/true,
+            "EXPORT BLOCKED: PROXY / SCALED FRAME",
+            "RenderScale 0.79x0.69 (3245x2160) < 1.00x",
+            "Set Proxy to Full, OR enable 'Allow Proxy Resolution'",
+            203.0f);
+
+        int centerModified = 0;
+        int cornerModified = 0;
+        float maxAlertPq = 0.0f;
+        for (int y = 0; y < oh; ++y) {
+            for (int x = 0; x < ow; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * ow + x) * 4;
+                const bool changed =
+                    std::fabs(alertImg[idx] - bgPq) > 1e-4f ||
+                    std::fabs(alertImg[idx + 1] - bgPq) > 1e-4f ||
+                    std::fabs(alertImg[idx + 2] - bgPq) > 1e-4f;
+                if (changed) {
+                    if (x >= ow / 6 && x < (ow * 5) / 6 && y >= oh / 4 && y < (oh * 3) / 4) {
+                        ++centerModified;
+                    } else if (x < 40 && y < 40) {
+                        ++cornerModified;
+                    }
+                }
+                maxAlertPq = std::max(maxAlertPq, std::max(alertImg[idx], std::max(alertImg[idx + 1], alertImg[idx + 2])));
+            }
+        }
+        const float maxAlertAllowedPq = linearToPq(270.0f / 10000.0f);
+        if (centerModified < 50000 || cornerModified != 0 || maxAlertPq > maxAlertAllowedPq) {
+            std::cerr << "FAIL [CenterAlertOverlay]: centerModified=" << centerModified
+                      << " cornerModified=" << cornerModified
+                      << " maxAlertPq=" << maxAlertPq << "\n";
+            return false;
+        }
+        std::cout << "PASS [CenterAlertOverlay]: centered banner rendered ("
+                  << centerModified << " px, maxPQ=" << maxAlertPq << ")\n";
     }
 
     // 8. Exiv2 EXIF extraction, sanitization, and UltraHDR round-trip embedding self-test

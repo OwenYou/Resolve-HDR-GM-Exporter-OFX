@@ -384,4 +384,201 @@ void drawSdrPreviewOverlayRgba(
     }
 }
 
+void drawCenterAlertOverlayRgba(
+    void* dstBasePtr,
+    int dstRowBytes,
+    const OverlayRect& dstBounds,
+    const OverlayRect& renderWindow,
+    bool bottomUp,
+    const std::string& title,
+    const std::string& line1,
+    const std::string& line2,
+    float diffuseWhiteNits) {
+    if (!dstBasePtr || title.empty()) return;
+
+    const int frameW = dstBounds.x2 - dstBounds.x1;
+    const int frameH = dstBounds.y2 - dstBounds.y1;
+    if (frameW < 180 || frameH < 90) {
+        return;
+    }
+
+    OverlaySurface surf;
+    surf.base = static_cast<uint8_t*>(dstBasePtr);
+    surf.rowBytes = dstRowBytes;
+    surf.bounds = dstBounds;
+    surf.clip.x1 = std::max(dstBounds.x1, renderWindow.x1);
+    surf.clip.y1 = std::max(dstBounds.y1, renderWindow.y1);
+    surf.clip.x2 = std::min(dstBounds.x2, renderWindow.x2);
+    surf.clip.y2 = std::min(dstBounds.y2, renderWindow.y2);
+    surf.bottomUp = bottomUp;
+    if (surf.clip.x1 >= surf.clip.x2 || surf.clip.y1 >= surf.clip.y2) {
+        return;
+    }
+
+    const int minDim = std::min(frameW, frameH);
+    int bodyScale = std::max(1, static_cast<int>(std::lround(static_cast<double>(minDim) / 360.0)));
+    int titleScale = std::max(bodyScale + 1, static_cast<int>(std::lround(static_cast<double>(bodyScale) * 1.35)));
+
+    auto computeCardWidth = [&](int tSc, int bSc) -> int {
+        const int padX = 12 * bSc;
+        const int iconW = 9 * tSc;
+        const int iconGap = 5 * tSc;
+        const int titleRowW = iconW + iconGap + measureTextWidth(title, tSc);
+        const int l1W = measureTextWidth(line1, bSc);
+        const int l2W = measureTextWidth(line2, bSc);
+        return std::max({titleRowW, l1W, l2W}) + padX * 2;
+    };
+
+    const int maxCardW = static_cast<int>(static_cast<double>(frameW) * 0.88);
+    while ((bodyScale > 1 || titleScale > 1) && computeCardWidth(titleScale, bodyScale) > maxCardW) {
+        if (titleScale > bodyScale) {
+            --titleScale;
+        } else {
+            --bodyScale;
+            titleScale = std::max(1, bodyScale);
+        }
+    }
+
+    const int padX = 12 * bodyScale;
+    const int padY = 10 * bodyScale;
+    const int iconDiameter = 9 * titleScale;
+    const int iconGap = 5 * titleScale;
+    const int titleRowH = std::max(kGlyphH * titleScale, iconDiameter);
+    const int dividerGap = 6 * bodyScale;
+    const int dividerH = std::max(1, bodyScale / 2);
+    const int lineGap = 6 * bodyScale;
+    const int bodyH = kGlyphH * bodyScale;
+
+    const bool hasLine1 = !line1.empty();
+    const bool hasLine2 = !line2.empty();
+
+    int cardW = std::min(frameW - 8, computeCardWidth(titleScale, bodyScale));
+    int cardH = padY * 2 + titleRowH;
+    if (hasLine1 || hasLine2) {
+        cardH += dividerGap + dividerH + dividerGap;
+    }
+    if (hasLine1) {
+        cardH += bodyH;
+    }
+    if (hasLine1 && hasLine2) {
+        cardH += lineGap;
+    }
+    if (hasLine2) {
+        cardH += bodyH;
+    }
+
+    if (cardW <= 16 || cardH <= 16 || cardH > frameH - 8) {
+        return;
+    }
+
+    const int boxX0 = (frameW - cardW) / 2;
+    const int boxY0 = (frameH - cardH) / 2;
+    const int boxX1 = std::min(frameW, boxX0 + cardW);
+    const int boxY1 = std::min(frameH, boxY0 + cardH);
+
+    const float hudWhiteNits = std::clamp(diffuseWhiteNits, 100.0f, 260.0f);
+    const float whiteLin = hudWhiteNits / kHdrPeakNits;
+
+    // Dark crimson-tinted charcoal backdrop + vivid warning border & accent colors
+    const LinearRgb bgTint = {0.00018f, 0.00004f, 0.00004f};
+    const LinearRgb borderColor = {whiteLin * 1.00f, whiteLin * 0.28f, whiteLin * 0.18f};
+    const LinearRgb badgeBgColor = {whiteLin * 0.96f, whiteLin * 0.22f, whiteLin * 0.14f};
+    const LinearRgb titleColor = {whiteLin * 1.00f, whiteLin * 0.88f, whiteLin * 0.42f};  // High-contrast warm yellow
+    const LinearRgb line1Color = {whiteLin, whiteLin, whiteLin};
+    const LinearRgb line2Color = {whiteLin * 0.92f, whiteLin * 0.86f, whiteLin * 0.72f};
+    const LinearRgb dividerColor = {whiteLin * 0.65f, whiteLin * 0.25f, whiteLin * 0.20f};
+    const LinearRgb shadowColor = {0.0f, 0.0f, 0.0f};
+
+    // 1. Rounded alert card backdrop + bold warning border.
+    const float cx = static_cast<float>(boxX0) + static_cast<float>(cardW) * 0.5f;
+    const float cy = static_cast<float>(boxY0) + static_cast<float>(cardH) * 0.5f;
+    const float hx = static_cast<float>(cardW) * 0.5f;
+    const float hy = static_cast<float>(cardH) * 0.5f;
+    const float cornerR = std::min(static_cast<float>(cardH) * 0.18f, static_cast<float>(6 * bodyScale));
+    const float borderThick = std::max(2.0f, static_cast<float>(bodyScale) * 0.75f);
+
+    for (int y = boxY0; y < boxY1; ++y) {
+        for (int x = boxX0; x < boxX1; ++x) {
+            const float d = roundedBoxSdf(
+                static_cast<float>(x) + 0.5f,
+                static_cast<float>(y) + 0.5f,
+                cx, cy, hx, hy, cornerR);
+            const float cov = std::clamp(0.5f - d, 0.0f, 1.0f);
+            if (cov <= 0.0f) continue;
+
+            surf.blendLinearAtTopDown(x, y, bgTint, 0.88f * cov);
+
+            if (d > -borderThick - 0.5f) {
+                const float borderAlpha =
+                    cov * std::clamp((d + borderThick + 0.5f), 0.0f, 1.0f) * 0.95f;
+                surf.blendLinearAtTopDown(x, y, borderColor, borderAlpha);
+            }
+        }
+    }
+
+    // 2. Centered title row with circular '!' warning icon on the left.
+    const int titleW = measureTextWidth(title, titleScale);
+    const int titleRowW = iconDiameter + iconGap + titleW;
+    const int titleRowX = boxX0 + (cardW - titleRowW) / 2;
+    const int titleRowY = boxY0 + padY;
+
+    const float iconCx = static_cast<float>(titleRowX) + static_cast<float>(iconDiameter) * 0.5f;
+    const float iconCy = static_cast<float>(titleRowY) + static_cast<float>(titleRowH) * 0.5f;
+    const float iconR = static_cast<float>(iconDiameter) * 0.48f;
+    const int icX0 = std::max(boxX0, static_cast<int>(std::floor(iconCx - iconR - 1.5f)));
+    const int icX1 = std::min(boxX1, static_cast<int>(std::ceil(iconCx + iconR + 1.5f)));
+    const int icY0 = std::max(boxY0, static_cast<int>(std::floor(iconCy - iconR - 1.5f)));
+    const int icY1 = std::min(boxY1, static_cast<int>(std::ceil(iconCy + iconR + 1.5f)));
+    for (int y = icY0; y < icY1; ++y) {
+        for (int x = icX0; x < icX1; ++x) {
+            const float dx = static_cast<float>(x) + 0.5f - iconCx;
+            const float dy = static_cast<float>(y) + 0.5f - iconCy;
+            const float dist = std::sqrt(dx * dx + dy * dy) - iconR;
+            const float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
+            if (cov > 0.0f) {
+                surf.blendLinearAtTopDown(x, y, badgeBgColor, cov);
+            }
+        }
+    }
+    const int exclW = measureTextWidth("!", titleScale);
+    const int exclX = static_cast<int>(std::lround(iconCx - static_cast<float>(exclW) * 0.5f));
+    const int exclY = titleRowY + (titleRowH - kGlyphH * titleScale) / 2;
+    drawTextPass(surf, exclX, exclY, titleScale, "!", line1Color, 1.0f);
+
+    const int titleTextX = titleRowX + iconDiameter + iconGap;
+    const int titleTextY = titleRowY + (titleRowH - kGlyphH * titleScale) / 2;
+    drawText(surf, titleTextX, titleTextY, titleScale, title, titleColor, shadowColor);
+
+    int curY = titleRowY + titleRowH;
+
+    // 3. Horizontal separator bar + centered body lines.
+    if (hasLine1 || hasLine2) {
+        curY += dividerGap;
+        const int divX0 = boxX0 + padX;
+        const int divX1 = boxX1 - padX;
+        for (int y = curY; y < curY + dividerH; ++y) {
+            for (int x = divX0; x < divX1; ++x) {
+                surf.blendLinearAtTopDown(x, y, dividerColor, 0.85f);
+            }
+        }
+        curY += dividerH + dividerGap;
+    }
+
+    if (hasLine1) {
+        const int w1 = measureTextWidth(line1, bodyScale);
+        const int x1 = boxX0 + (cardW - w1) / 2;
+        drawText(surf, x1, curY, bodyScale, line1, line1Color, shadowColor);
+        curY += bodyH;
+        if (hasLine2) {
+            curY += lineGap;
+        }
+    }
+
+    if (hasLine2) {
+        const int w2 = measureTextWidth(line2, bodyScale);
+        const int x2 = boxX0 + (cardW - w2) / 2;
+        drawText(surf, x2, curY, bodyScale, line2, line2Color, shadowColor);
+    }
+}
+
 }  // namespace hdrgm

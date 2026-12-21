@@ -33,4 +33,18 @@ void drawSdrPreviewOverlayRgba(
     const std::string& detail,
     float diffuseWhiteNits);
 
+// Draw a prominent centered translucent warning/error card onto an RGBA float PQ image
+// so capture/export errors (such as Proxy Resolution blocks) are unmistakably visible in
+// the viewer for a short duration.
+void drawCenterAlertOverlayRgba(
+    void* dstBasePtr,
+    int dstRowBytes,
+    const OverlayRect& dstBounds,
+    const OverlayRect& renderWindow,
+    bool bottomUp,
+    const std::string& title,
+    const std::string& line1,
+    const std::string& line2,
+    float diffuseWhiteNits = 203.0f);
+
 }  // namespace hdrgm

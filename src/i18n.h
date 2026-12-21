@@ -310,8 +310,12 @@ constexpr const char* kStatusCacheCleared = HDRGM_TR("Cache cleared", "缓存已
 constexpr const char* kStatusSavedPrefix = HDRGM_TR("Saved ", "已保存 ");
 constexpr const char* kStatusExifSuffix = HDRGM_TR(", EXIF", ", 含 EXIF");
 constexpr const char* kStatusErrorPrefix = HDRGM_TR("Error: ", "错误: ");
-constexpr const char* kStatusProxyPrefix = HDRGM_TR("Blocked proxy (", "已拦截代理帧 (");
-constexpr const char* kStatusProxySuffix = HDRGM_TR("x) - use Full Proxy", "x) - 请切换完整分辨率");
+constexpr const char* kStatusProxyPrefix = HDRGM_TR(
+    "Blocked: RenderScale ",
+    "已拦截: 当前缩放 ");
+constexpr const char* kStatusProxySuffix = HDRGM_TR(
+    " - Set Proxy to Full, or check 'Allow Proxy Resolution'",
+    " - 请切换完整代理分辨率，或在输出设置中勾选“允许代理分辨率”");
 constexpr const char* kStatusReadPrimaryFail = HDRGM_TR("Failed to read primary frame buffer.", "读取主输入帧缓冲失败");
 constexpr const char* kStatusCapturedHdrPrefix = HDRGM_TR("Captured HDR (", "已采集 HDR (");
 constexpr const char* kStatusCapturedSdrPrefix = HDRGM_TR("Captured SDR (", "已采集 SDR (");
