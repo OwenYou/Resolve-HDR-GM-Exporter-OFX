@@ -442,6 +442,69 @@ bool runSelfTests() {
         }
         std::cout << "PASS [CenterAlertOverlay]: centered banner rendered ("
                   << centerModified << " px, maxPQ=" << maxAlertPq << ")\n";
+
+        // Centered Success alert overlay check (green palette + checkmark)
+        std::vector<float> okImg(static_cast<size_t>(ow) * oh * 4);
+        for (int i = 0; i < ow * oh; ++i) {
+            okImg[static_cast<size_t>(i) * 4 + 0] = bgPq;
+            okImg[static_cast<size_t>(i) * 4 + 1] = bgPq;
+            okImg[static_cast<size_t>(i) * 4 + 2] = bgPq;
+            okImg[static_cast<size_t>(i) * 4 + 3] = 1.0f;
+        }
+        drawCenterAlertOverlayRgba(
+            okImg.data(), ow * 4 * static_cast<int>(sizeof(float)),
+            bounds, bounds, /*bottomUp=*/true,
+            "EXPORT SUCCEEDED",
+            "3245x2160 | 1420.5 KB | 118 ms | EXIF (43 tags)",
+            "L1013364_20261221_233000_f0.uhdr.jpg",
+            203.0f,
+            OverlayAlertStyle::Success);
+
+        int okCenterModified = 0;
+        int greenDominantPx = 0;
+        for (int y = oh / 4; y < (oh * 3) / 4; ++y) {
+            for (int x = ow / 6; x < (ow * 5) / 6; ++x) {
+                const size_t idx = (static_cast<size_t>(y) * ow + x) * 4;
+                if (std::fabs(okImg[idx] - bgPq) > 1e-4f ||
+                    std::fabs(okImg[idx + 1] - bgPq) > 1e-4f ||
+                    std::fabs(okImg[idx + 2] - bgPq) > 1e-4f) {
+                    ++okCenterModified;
+                }
+                if (okImg[idx + 1] > okImg[idx] + 0.05f && okImg[idx + 1] > okImg[idx + 2] + 0.02f) {
+                    ++greenDominantPx;
+                }
+            }
+        }
+        if (okCenterModified < 50000 || greenDominantPx < 1000) {
+            std::cerr << "FAIL [SuccessAlertOverlay]: okCenterModified=" << okCenterModified
+                      << " greenDominantPx=" << greenDominantPx << "\n";
+            return false;
+        }
+        std::cout << "PASS [SuccessAlertOverlay]: green success card rendered ("
+                  << okCenterModified << " px, greenAccent=" << greenDominantPx << " px)\n";
+
+        // FrameFingerprint change-detection test (jitter immune, grading change sensitive)
+        const int fw = 320, fh = 180;
+        std::vector<float> frameA(static_cast<size_t>(fw) * fh * 4, 0.45f);
+        std::vector<float> frameJitter = frameA;
+        for (size_t i = 0; i < frameJitter.size(); i += 4) {
+            frameJitter[i] += 2e-4f;  // Tiny GPU rounding jitter -> must NOT trigger dismissal
+        }
+        std::vector<float> frameGraded = frameA;
+        for (size_t i = 0; i < frameGraded.size(); i += 4) {
+            frameGraded[i] += 0.01f;  // Small grading tweak -> MUST trigger dismissal
+        }
+        const FrameFingerprint fpBase =
+            computeFrameFingerprintRgba(frameA.data(), fw * 4 * static_cast<int>(sizeof(float)), fw, fh);
+        const FrameFingerprint fpJitter =
+            computeFrameFingerprintRgba(frameJitter.data(), fw * 4 * static_cast<int>(sizeof(float)), fw, fh);
+        const FrameFingerprint fpGraded =
+            computeFrameFingerprintRgba(frameGraded.data(), fw * 4 * static_cast<int>(sizeof(float)), fw, fh);
+        if (frameFingerprintChanged(fpBase, fpJitter) || !frameFingerprintChanged(fpBase, fpGraded)) {
+            std::cerr << "FAIL [FrameFingerprint]: change-detection threshold check failed\n";
+            return false;
+        }
+        std::cout << "PASS [FrameFingerprint]: jitter-tolerant & grading-change sensitive\n";
     }
 
     // 8. Exiv2 EXIF extraction, sanitization, and UltraHDR round-trip embedding self-test

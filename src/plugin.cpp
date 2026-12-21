@@ -171,6 +171,32 @@ std::string basenameFromPath(const std::string& path) {
     return (pos == std::string::npos) ? path : path.substr(pos + 1);
 }
 
+std::string formatAsciiHudFilename(const std::string& shortName) {
+    if (shortName.empty()) {
+        return "Saved Ultra HDR GainMap JPEG";
+    }
+    for (unsigned char ch : shortName) {
+        if (ch < 0x20 || ch > 0x7E) {
+            return "Saved GainMap JPEG (see Status bar for filename)";
+        }
+    }
+    constexpr size_t kMaxChars = 56;
+    if (shortName.size() <= kMaxChars) {
+        return shortName;
+    }
+    return shortName.substr(0, 26) + "..." + shortName.substr(shortName.size() - 27);
+}
+
+hdrgm::FrameFingerprint computeOfxImageFingerprint(const OFX::Image* img) {
+    if (!img) return {};
+    const OfxRectI b = img->getBounds();
+    const int w = b.x2 - b.x1;
+    const int h = b.y2 - b.y1;
+    if (w <= 0 || h <= 0) return {};
+    const void* base = img->getPixelAddress(b.x1, b.y1);
+    return hdrgm::computeFrameFingerprintRgba(base, img->getRowBytes(), w, h);
+}
+
 std::string buildOutputFilePath(
     const std::string& folderRaw,
     const std::string& prefixRaw,
@@ -434,14 +460,20 @@ private:
     hdrgm::PreviewConfig readPreviewConfig(double time) const;
     void armRenderRequest(PendingRequest req);
     void triggerViewerAlert(
+        hdrgm::OverlayAlertStyle style,
         const std::string& title,
         const std::string& line1,
         const std::string& line2,
         int durationMs = 4500);
     void clearViewerAlert();
-    bool isViewerAlertActive() const;
+    bool isViewerAlertActiveAtTime(double time);
     bool consumeExpiredViewerAlert();
-    void drawActiveAlertIfAny(OFX::Image* dst, const OfxRectI& renderWindow, double time) const;
+    void updateAndDrawActiveAlert(
+        const OFX::Image* src,
+        const OFX::Image* sdrImg,
+        OFX::Image* dst,
+        const OFX::RenderArguments& args,
+        const std::string& currentSrcPath);
     void handlePendingRequest(
         const OFX::Image* src,
         std::unique_ptr<OFX::Image>& sdrPreviewImg,
@@ -507,10 +539,19 @@ private:
 
     struct ViewerAlertState {
         bool active = false;
+        hdrgm::OverlayAlertStyle style = hdrgm::OverlayAlertStyle::Error;
         std::string title;
         std::string line1;
         std::string line2;
         std::chrono::steady_clock::time_point expiresAt{};
+
+        // Baseline frame/clip identity & sparse RGB fingerprint so switching frames/photos
+        // or modifying the input image (e.g. adjusting color grading) immediately dismisses the card.
+        bool hasBaseline = false;
+        double baselineTime = 0.0;
+        std::string baselineSrcPath;
+        hdrgm::FrameFingerprint baselineSrcFp;
+        hdrgm::FrameFingerprint baselineSdrFp;
     };
     mutable std::mutex m_AlertMutex;
     ViewerAlertState m_Alert;
@@ -796,48 +837,117 @@ void GainMapExporterPlugin::refreshStatusFromMainThread() {
 }
 
 void GainMapExporterPlugin::triggerViewerAlert(
+    hdrgm::OverlayAlertStyle style,
     const std::string& title,
     const std::string& line1,
     const std::string& line2,
     int durationMs) {
     std::lock_guard<std::mutex> lock(m_AlertMutex);
     m_Alert.active = true;
+    m_Alert.style = style;
     m_Alert.title = title;
     m_Alert.line1 = line1;
     m_Alert.line2 = line2;
     m_Alert.expiresAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(durationMs);
+    m_Alert.hasBaseline = false;
+    m_Alert.baselineTime = 0.0;
+    m_Alert.baselineSrcPath.clear();
+    m_Alert.baselineSrcFp = hdrgm::FrameFingerprint{};
+    m_Alert.baselineSdrFp = hdrgm::FrameFingerprint{};
 }
 
 void GainMapExporterPlugin::clearViewerAlert() {
     std::lock_guard<std::mutex> lock(m_AlertMutex);
     m_Alert.active = false;
+    m_Alert.hasBaseline = false;
 }
 
-bool GainMapExporterPlugin::isViewerAlertActive() const {
+bool GainMapExporterPlugin::isViewerAlertActiveAtTime(double time) {
     std::lock_guard<std::mutex> lock(m_AlertMutex);
-    return m_Alert.active && std::chrono::steady_clock::now() < m_Alert.expiresAt;
+    if (!m_Alert.active) {
+        return false;
+    }
+    if (std::chrono::steady_clock::now() >= m_Alert.expiresAt) {
+        m_Alert.active = false;
+        m_Alert.hasBaseline = false;
+        return false;
+    }
+    if (m_Alert.hasBaseline && std::fabs(time - m_Alert.baselineTime) > 1e-4) {
+        // User scrubbed/switched to a different frame: immediately interrupt the overlay.
+        m_Alert.active = false;
+        m_Alert.hasBaseline = false;
+        return false;
+    }
+    return true;
 }
 
 bool GainMapExporterPlugin::consumeExpiredViewerAlert() {
     std::lock_guard<std::mutex> lock(m_AlertMutex);
     if (m_Alert.active && std::chrono::steady_clock::now() >= m_Alert.expiresAt) {
         m_Alert.active = false;
+        m_Alert.hasBaseline = false;
         return true;
     }
     return false;
 }
 
-void GainMapExporterPlugin::drawActiveAlertIfAny(
+void GainMapExporterPlugin::updateAndDrawActiveAlert(
+    const OFX::Image* src,
+    const OFX::Image* sdrImg,
     OFX::Image* dst,
-    const OfxRectI& renderWindow,
-    double time) const {
+    const OFX::RenderArguments& args,
+    const std::string& currentSrcPath) {
     if (!dst) return;
+
+    {
+        std::lock_guard<std::mutex> lock(m_AlertMutex);
+        if (!m_Alert.active) {
+            return;
+        }
+        if (std::chrono::steady_clock::now() >= m_Alert.expiresAt) {
+            m_Alert.active = false;
+            m_Alert.hasBaseline = false;
+            return;
+        }
+    }
+
+    const hdrgm::FrameFingerprint curSrcFp = computeOfxImageFingerprint(src);
+    const hdrgm::FrameFingerprint curSdrFp = computeOfxImageFingerprint(sdrImg);
+
+    hdrgm::OverlayAlertStyle style = hdrgm::OverlayAlertStyle::Error;
     std::string title, line1, line2;
     {
         std::lock_guard<std::mutex> lock(m_AlertMutex);
         if (!m_Alert.active || std::chrono::steady_clock::now() >= m_Alert.expiresAt) {
+            m_Alert.active = false;
+            m_Alert.hasBaseline = false;
             return;
         }
+
+        if (!m_Alert.hasBaseline) {
+            m_Alert.hasBaseline = true;
+            m_Alert.baselineTime = args.time;
+            m_Alert.baselineSrcPath = currentSrcPath;
+            m_Alert.baselineSrcFp = curSrcFp;
+            m_Alert.baselineSdrFp = curSdrFp;
+        } else {
+            const bool timeChanged = std::fabs(args.time - m_Alert.baselineTime) > 1e-4;
+            const bool pathChanged = (currentSrcPath != m_Alert.baselineSrcPath);
+            const bool srcPixelsChanged =
+                hdrgm::frameFingerprintChanged(m_Alert.baselineSrcFp, curSrcFp);
+            const bool sdrPixelsChanged =
+                (m_Alert.baselineSdrFp.valid() && curSdrFp.valid() &&
+                 hdrgm::frameFingerprintChanged(m_Alert.baselineSdrFp, curSdrFp));
+
+            if (timeChanged || pathChanged || srcPixelsChanged || sdrPixelsChanged) {
+                // User switched to another frame/clip or modified grading: interrupt alert immediately.
+                m_Alert.active = false;
+                m_Alert.hasBaseline = false;
+                return;
+            }
+        }
+
+        style = m_Alert.style;
         title = m_Alert.title;
         line1 = m_Alert.line1;
         line2 = m_Alert.line2;
@@ -849,18 +959,19 @@ void GainMapExporterPlugin::drawActiveAlertIfAny(
 
     float diffuseWhite = 203.0f;
     if (m_PreviewDiffuseWhite) {
-        diffuseWhite = static_cast<float>(m_PreviewDiffuseWhite->getValueAtTime(time));
+        diffuseWhite = static_cast<float>(m_PreviewDiffuseWhite->getValueAtTime(args.time));
     }
     hdrgm::drawCenterAlertOverlayRgba(
         dstBasePtr,
         dst->getRowBytes(),
         hdrgm::OverlayRect{dstBounds.x1, dstBounds.y1, dstBounds.x2, dstBounds.y2},
-        hdrgm::OverlayRect{renderWindow.x1, renderWindow.y1, renderWindow.x2, renderWindow.y2},
+        hdrgm::OverlayRect{args.renderWindow.x1, args.renderWindow.y1, args.renderWindow.x2, args.renderWindow.y2},
         /*bottomUp=*/true,
         title,
         line1,
         line2,
-        diffuseWhite);
+        diffuseWhite,
+        style);
 }
 
 std::string GainMapExporterPlugin::queryHostSourceFilePath() const {
@@ -1014,19 +1125,36 @@ hdrgm::ExportResult GainMapExporterPlugin::runExportSync(
 
     hdrgm::FrameCache::instance().setLastFile(shortName);
     if (res.ok) {
-        clearViewerAlert();
         std::ostringstream oss;
         oss << hdrgm::i18n::kStatusSavedPrefix << w << "x" << h << " ("
             << std::fixed << std::setprecision(1) << (static_cast<double>(res.outputBytes) / 1024.0)
             << " KB, " << std::setprecision(0) << res.elapsedMs << " ms"
             << (res.exifWritten ? hdrgm::i18n::kStatusExifSuffix : "") << ")";
         hdrgm::FrameCache::instance().setLastStatus(oss.str());
+
+        std::ostringstream hudLine1;
+        hudLine1 << w << "x" << h << " | "
+                 << std::fixed << std::setprecision(1) << (static_cast<double>(res.outputBytes) / 1024.0)
+                 << " KB | " << std::setprecision(0) << res.elapsedMs << " ms";
+        if (res.exifWritten) {
+            hudLine1 << " | EXIF (" << res.exifTagCount << " tags)";
+        } else {
+            hudLine1 << " | No EXIF";
+        }
+        triggerViewerAlert(
+            hdrgm::OverlayAlertStyle::Success,
+            "EXPORT SUCCEEDED",
+            hudLine1.str(),
+            formatAsciiHudFilename(shortName),
+            3000);
     } else {
         hdrgm::FrameCache::instance().setLastStatus(std::string(hdrgm::i18n::kStatusErrorPrefix) + res.errorMessage);
         triggerViewerAlert(
+            hdrgm::OverlayAlertStyle::Error,
             "EXPORT FAILED",
             res.errorMessage,
-            "Check Output Settings / Status panel for details");
+            "Check Output Settings / Status panel for details",
+            4500);
     }
     return res;
 }
@@ -1052,8 +1180,8 @@ bool GainMapExporterPlugin::isIdentity(
             return false;  // Armed: force Resolve to execute render() for this single frame
         }
     }
-    if (isSdrPreviewActiveAtTime(args.time) || isViewerAlertActive()) {
-        return false;  // SDR preview or centered error alert active
+    if (isSdrPreviewActiveAtTime(args.time) || isViewerAlertActiveAtTime(args.time)) {
+        return false;  // SDR preview or centered status/error alert active
     }
     identityClip = m_SrcClip;
     identityTime = args.time;
@@ -1062,14 +1190,14 @@ bool GainMapExporterPlugin::isIdentity(
 
 void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
     checkClipConnectionChange();
+    const std::string renderSrcPath =
+        getPropertySet().propGetString(kOfxImageEffectPropSrcFilePath, 0, false);
     {
-        const std::string renderPath =
-            getPropertySet().propGetString(kOfxImageEffectPropSrcFilePath, 0, false);
         bool pathChanged = false;
         {
             std::lock_guard<std::mutex> lock(m_ExifCacheMutex);
-            if (!renderPath.empty() && renderPath != m_LastRenderSourcePath) {
-                m_LastRenderSourcePath = renderPath;
+            if (!renderSrcPath.empty() && renderSrcPath != m_LastRenderSourcePath) {
+                m_LastRenderSourcePath = renderSrcPath;
                 pathChanged = true;
             }
         }
@@ -1115,12 +1243,13 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
         handlePendingRequest(src.get(), sdrPreviewImg, args);
     }
 
-    // Draw centered transient warning/error alert on top of dst (never contaminates src capture).
+    // Draw centered transient status/error card on top of dst (never contaminates src capture).
+    // Automatically dismisses if user switched frames/clips or modified input pixels (grading).
     const OfxRectI dstBounds = dst->getBounds();
     const int dstW = dstBounds.x2 - dstBounds.x1;
     const int dstH = dstBounds.y2 - dstBounds.y1;
     if (args.renderScale.x >= 0.24 && args.renderScale.y >= 0.24 && dstW >= 180 && dstH >= 90) {
-        drawActiveAlertIfAny(dst.get(), args.renderWindow, args.time);
+        updateAndDrawActiveAlert(src.get(), sdrPreviewImg.get(), dst.get(), args, renderSrcPath);
     }
 }
 
@@ -1179,6 +1308,7 @@ void GainMapExporterPlugin::handlePendingRequest(
         hdrgm::FrameCache::instance().setLastStatus(oss.str());
 
         triggerViewerAlert(
+            hdrgm::OverlayAlertStyle::Error,
             "EXPORT BLOCKED: PROXY / SCALED FRAME",
             "RenderScale " + scaleStr.str() + " < 1.00x (Full)",
             "Set Proxy to Full, OR check 'Allow Proxy Resolution'",
@@ -1191,9 +1321,11 @@ void GainMapExporterPlugin::handlePendingRequest(
     if (!primaryFrame || !primaryFrame->valid()) {
         hdrgm::FrameCache::instance().setLastStatus(hdrgm::i18n::kStatusReadPrimaryFail);
         triggerViewerAlert(
+            hdrgm::OverlayAlertStyle::Error,
             "CAPTURE FAILED",
             "Failed to read primary HDR frame buffer",
-            "Check node connections and try again");
+            "Check node connections and try again",
+            4500);
         postStatusRefreshToMainThread();
         return;
     }
@@ -1223,9 +1355,11 @@ void GainMapExporterPlugin::handlePendingRequest(
                         std::to_string(primaryFrame->width) + "x" +
                         std::to_string(primaryFrame->height));
                     triggerViewerAlert(
+                        hdrgm::OverlayAlertStyle::Error,
                         "EXPORT ERROR: RESOLUTION MISMATCH",
                         detail,
-                        "Recapture HDR and SDR at the same resolution");
+                        "Recapture HDR and SDR at the same resolution",
+                        4500);
                 } else {
                     runExportSync(hdrSlot, primaryFrame, req.exportCfg, req.outputPath);
                 }
@@ -1248,9 +1382,11 @@ void GainMapExporterPlugin::handlePendingRequest(
             if (!m_SdrClip || !m_SdrClip->isConnected()) {
                 hdrgm::FrameCache::instance().setLastStatus(hdrgm::i18n::kStatusSdrDisconnected);
                 triggerViewerAlert(
+                    hdrgm::OverlayAlertStyle::Error,
                     "EXPORT ERROR: SDR INPUT DISCONNECTED",
                     "Manual dual-wire mode requires SDR Input clip",
-                    "Connect the SDR Input port or use Capture HDR/SDR");
+                    "Connect the SDR Input port or use Capture HDR/SDR",
+                    4500);
                 postStatusRefreshToMainThread();
                 return;
             }
@@ -1261,9 +1397,11 @@ void GainMapExporterPlugin::handlePendingRequest(
             if (!sdrFrame || !sdrFrame->valid()) {
                 hdrgm::FrameCache::instance().setLastStatus(hdrgm::i18n::kStatusReadSdrFail);
                 triggerViewerAlert(
+                    hdrgm::OverlayAlertStyle::Error,
                     "EXPORT ERROR: SDR BUFFER UNREADABLE",
                     "Failed to read secondary SDR Input clip buffer",
-                    "Verify the SDR Input node connection and try again");
+                    "Verify the SDR Input node connection and try again",
+                    4500);
                 postStatusRefreshToMainThread();
                 return;
             }
@@ -1277,9 +1415,11 @@ void GainMapExporterPlugin::handlePendingRequest(
                     std::to_string(sdrFrame->width) + "x" +
                     std::to_string(sdrFrame->height));
                 triggerViewerAlert(
+                    hdrgm::OverlayAlertStyle::Error,
                     "EXPORT ERROR: RESOLUTION MISMATCH",
                     detail,
-                    "HDR and SDR Input must have identical dimensions");
+                    "HDR and SDR Input must have identical dimensions",
+                    4500);
                 postStatusRefreshToMainThread();
                 return;
             }
@@ -1328,6 +1468,9 @@ void GainMapExporterPlugin::changedParam(
     }
 
     if (paramName == kParamUseSourceFilename || paramName == kParamPreviewSdr) {
+        if (paramName == kParamPreviewSdr) {
+            clearViewerAlert();
+        }
         updateParamVisibilityAndEnabled();
         return;
     }
@@ -1339,6 +1482,7 @@ void GainMapExporterPlugin::changedParam(
         paramName == kParamRcmAdaptation ||
         paramName == kParamPeakNits) {
         if (isSdrPreviewActive()) {
+            clearViewerAlert();
             invalidatePreviewCache();
         }
         return;
@@ -1483,18 +1627,22 @@ void GainMapExporterPlugin::changedParam(
         if (!hdrSlot || !hdrSlot->valid()) {
             syncStatusUi(hdrgm::i18n::kStatusMissingHdr);
             triggerViewerAlert(
+                hdrgm::OverlayAlertStyle::Error,
                 "EXPORT ERROR: MISSING HDR CACHE",
                 "Manual HDR + SDR mode requires a captured HDR frame",
-                "Click 'Capture HDR' first, or wire SDR Input");
+                "Click 'Capture HDR' first, or wire SDR Input",
+                4500);
             invalidatePreviewCache();
             return;
         }
         if (!sdrSlot || !sdrSlot->valid()) {
             syncStatusUi(hdrgm::i18n::kStatusMissingSdr);
             triggerViewerAlert(
+                hdrgm::OverlayAlertStyle::Error,
                 "EXPORT ERROR: MISSING SDR CACHE",
                 "Manual HDR + SDR mode requires a captured SDR frame",
-                "Click 'Capture SDR' first, or wire SDR Input");
+                "Click 'Capture SDR' first, or wire SDR Input",
+                4500);
             invalidatePreviewCache();
             return;
         }
@@ -1507,18 +1655,18 @@ void GainMapExporterPlugin::changedParam(
                 std::to_string(hdrSlot->height) + " != SDR " +
                 std::to_string(sdrSlot->width) + "x" + std::to_string(sdrSlot->height));
             triggerViewerAlert(
+                hdrgm::OverlayAlertStyle::Error,
                 "EXPORT ERROR: RESOLUTION MISMATCH",
                 detail,
-                "Recapture HDR and SDR at the same resolution");
+                "Recapture HDR and SDR at the same resolution",
+                4500);
             invalidatePreviewCache();
             return;
         }
 
-        const hdrgm::ExportResult res = runExportSync(hdrSlot, sdrSlot, cfg, outputPath);
+        (void)runExportSync(hdrSlot, sdrSlot, cfg, outputPath);
         syncStatusUi();
-        if (!res.ok) {
-            invalidatePreviewCache();
-        }
+        invalidatePreviewCache();
         postStatusRefreshToMainThread();
         return;
     }

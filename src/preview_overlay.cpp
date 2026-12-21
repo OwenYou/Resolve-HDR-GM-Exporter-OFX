@@ -172,6 +172,19 @@ inline float roundedBoxSdf(float px, float py, float cx, float cy, float hx, flo
     return std::sqrt(ox * ox + oy * oy) + std::min(std::max(qx, qy), 0.0f) - r;
 }
 
+// Distance from point (px, py) to line segment (ax, ay)-(bx, by).
+inline float segmentDistance(float px, float py, float ax, float ay, float bx, float by) {
+    const float abx = bx - ax;
+    const float aby = by - ay;
+    const float lenSq = abx * abx + aby * aby;
+    const float t = (lenSq > 1e-6f)
+        ? std::clamp(((px - ax) * abx + (py - ay) * aby) / lenSq, 0.0f, 1.0f)
+        : 0.0f;
+    const float dx = px - (ax + abx * t);
+    const float dy = py - (ay + aby * t);
+    return std::sqrt(dx * dx + dy * dy);
+}
+
 void drawTextPass(
     const OverlaySurface& surf,
     int startX,
@@ -384,6 +397,56 @@ void drawSdrPreviewOverlayRgba(
     }
 }
 
+FrameFingerprint computeFrameFingerprintRgba(
+    const void* basePtr,
+    int rowBytes,
+    int width,
+    int height) {
+    FrameFingerprint fp;
+    if (!basePtr || width <= 0 || height <= 0 || rowBytes == 0) {
+        return fp;
+    }
+    constexpr int kGrid = 16;
+    fp.width = width;
+    fp.height = height;
+    fp.samples.resize(static_cast<size_t>(kGrid) * kGrid * 3);
+
+    const auto* baseBytes = static_cast<const uint8_t*>(basePtr);
+    size_t outIdx = 0;
+    for (int gy = 0; gy < kGrid; ++gy) {
+        const int y = std::clamp(((gy * 2 + 1) * height) / (kGrid * 2), 0, height - 1);
+        const auto* row = reinterpret_cast<const float*>(baseBytes + static_cast<ptrdiff_t>(y) * rowBytes);
+        for (int gx = 0; gx < kGrid; ++gx) {
+            const int x = std::clamp(((gx * 2 + 1) * width) / (kGrid * 2), 0, width - 1);
+            const float* px = row + static_cast<ptrdiff_t>(x) * 4;
+            fp.samples[outIdx + 0] = std::isfinite(px[0]) ? px[0] : 0.0f;
+            fp.samples[outIdx + 1] = std::isfinite(px[1]) ? px[1] : 0.0f;
+            fp.samples[outIdx + 2] = std::isfinite(px[2]) ? px[2] : 0.0f;
+            outIdx += 3;
+        }
+    }
+    return fp;
+}
+
+bool frameFingerprintChanged(
+    const FrameFingerprint& baseline,
+    const FrameFingerprint& current,
+    float maxChannelTolerance) {
+    if (!baseline.valid() || !current.valid()) {
+        return false;
+    }
+    if (baseline.width != current.width || baseline.height != current.height ||
+        baseline.samples.size() != current.samples.size()) {
+        return true;
+    }
+    for (size_t i = 0; i < baseline.samples.size(); ++i) {
+        if (std::fabs(baseline.samples[i] - current.samples[i]) > maxChannelTolerance) {
+            return true;
+        }
+    }
+    return false;
+}
+
 void drawCenterAlertOverlayRgba(
     void* dstBasePtr,
     int dstRowBytes,
@@ -393,7 +456,8 @@ void drawCenterAlertOverlayRgba(
     const std::string& title,
     const std::string& line1,
     const std::string& line2,
-    float diffuseWhiteNits) {
+    float diffuseWhiteNits,
+    OverlayAlertStyle style) {
     if (!dstBasePtr || title.empty()) return;
 
     const int frameW = dstBounds.x2 - dstBounds.x1;
@@ -479,17 +543,31 @@ void drawCenterAlertOverlayRgba(
     const float hudWhiteNits = std::clamp(diffuseWhiteNits, 100.0f, 260.0f);
     const float whiteLin = hudWhiteNits / kHdrPeakNits;
 
-    // Dark crimson-tinted charcoal backdrop + vivid warning border & accent colors
-    const LinearRgb bgTint = {0.00018f, 0.00004f, 0.00004f};
-    const LinearRgb borderColor = {whiteLin * 1.00f, whiteLin * 0.28f, whiteLin * 0.18f};
-    const LinearRgb badgeBgColor = {whiteLin * 0.96f, whiteLin * 0.22f, whiteLin * 0.14f};
-    const LinearRgb titleColor = {whiteLin * 1.00f, whiteLin * 0.88f, whiteLin * 0.42f};  // High-contrast warm yellow
+    const bool isSuccess = (style == OverlayAlertStyle::Success);
+
+    // Palette tuned for Error (crimson/amber) vs Success (emerald/mint)
+    const LinearRgb bgTint = isSuccess
+        ? LinearRgb{0.00004f, 0.00016f, 0.00008f}
+        : LinearRgb{0.00018f, 0.00004f, 0.00004f};
+    const LinearRgb borderColor = isSuccess
+        ? LinearRgb{whiteLin * 0.18f, whiteLin * 0.90f, whiteLin * 0.48f}
+        : LinearRgb{whiteLin * 1.00f, whiteLin * 0.28f, whiteLin * 0.18f};
+    const LinearRgb badgeBgColor = isSuccess
+        ? LinearRgb{whiteLin * 0.14f, whiteLin * 0.80f, whiteLin * 0.38f}
+        : LinearRgb{whiteLin * 0.96f, whiteLin * 0.22f, whiteLin * 0.14f};
+    const LinearRgb titleColor = isSuccess
+        ? LinearRgb{whiteLin * 0.62f, whiteLin * 1.00f, whiteLin * 0.76f}
+        : LinearRgb{whiteLin * 1.00f, whiteLin * 0.88f, whiteLin * 0.42f};
     const LinearRgb line1Color = {whiteLin, whiteLin, whiteLin};
-    const LinearRgb line2Color = {whiteLin * 0.92f, whiteLin * 0.86f, whiteLin * 0.72f};
-    const LinearRgb dividerColor = {whiteLin * 0.65f, whiteLin * 0.25f, whiteLin * 0.20f};
+    const LinearRgb line2Color = isSuccess
+        ? LinearRgb{whiteLin * 0.80f, whiteLin * 0.92f, whiteLin * 0.84f}
+        : LinearRgb{whiteLin * 0.92f, whiteLin * 0.86f, whiteLin * 0.72f};
+    const LinearRgb dividerColor = isSuccess
+        ? LinearRgb{whiteLin * 0.22f, whiteLin * 0.62f, whiteLin * 0.36f}
+        : LinearRgb{whiteLin * 0.65f, whiteLin * 0.25f, whiteLin * 0.20f};
     const LinearRgb shadowColor = {0.0f, 0.0f, 0.0f};
 
-    // 1. Rounded alert card backdrop + bold warning border.
+    // 1. Rounded alert card backdrop + bold border.
     const float cx = static_cast<float>(boxX0) + static_cast<float>(cardW) * 0.5f;
     const float cy = static_cast<float>(boxY0) + static_cast<float>(cardH) * 0.5f;
     const float hx = static_cast<float>(cardW) * 0.5f;
@@ -516,7 +594,7 @@ void drawCenterAlertOverlayRgba(
         }
     }
 
-    // 2. Centered title row with circular '!' warning icon on the left.
+    // 2. Centered title row with circular badge icon ('!' for Error, anti-aliased checkmark for Success).
     const int titleW = measureTextWidth(title, titleScale);
     const int titleRowW = iconDiameter + iconGap + titleW;
     const int titleRowX = boxX0 + (cardW - titleRowW) / 2;
@@ -531,19 +609,39 @@ void drawCenterAlertOverlayRgba(
     const int icY1 = std::min(boxY1, static_cast<int>(std::ceil(iconCy + iconR + 1.5f)));
     for (int y = icY0; y < icY1; ++y) {
         for (int x = icX0; x < icX1; ++x) {
-            const float dx = static_cast<float>(x) + 0.5f - iconCx;
-            const float dy = static_cast<float>(y) + 0.5f - iconCy;
+            const float px = static_cast<float>(x) + 0.5f;
+            const float py = static_cast<float>(y) + 0.5f;
+            const float dx = px - iconCx;
+            const float dy = py - iconCy;
             const float dist = std::sqrt(dx * dx + dy * dy) - iconR;
             const float cov = std::clamp(0.5f - dist, 0.0f, 1.0f);
             if (cov > 0.0f) {
                 surf.blendLinearAtTopDown(x, y, badgeBgColor, cov);
             }
+            if (isSuccess && cov > 0.0f) {
+                // Crisp vector checkmark inside the green badge
+                const float ax = iconCx - iconR * 0.42f;
+                const float ay = iconCy + iconR * 0.02f;
+                const float bx = iconCx - iconR * 0.10f;
+                const float by = iconCy + iconR * 0.36f;
+                const float cx2 = iconCx + iconR * 0.46f;
+                const float cy2 = iconCy - iconR * 0.34f;
+                const float strokeHalf = std::max(1.0f, iconR * 0.14f);
+                const float d1 = segmentDistance(px, py, ax, ay, bx, by);
+                const float d2 = segmentDistance(px, py, bx, by, cx2, cy2);
+                const float checkCov = std::clamp(0.5f - (std::min(d1, d2) - strokeHalf), 0.0f, 1.0f);
+                if (checkCov > 0.0f) {
+                    surf.blendLinearAtTopDown(x, y, line1Color, checkCov * cov);
+                }
+            }
         }
     }
-    const int exclW = measureTextWidth("!", titleScale);
-    const int exclX = static_cast<int>(std::lround(iconCx - static_cast<float>(exclW) * 0.5f));
-    const int exclY = titleRowY + (titleRowH - kGlyphH * titleScale) / 2;
-    drawTextPass(surf, exclX, exclY, titleScale, "!", line1Color, 1.0f);
+    if (!isSuccess) {
+        const int exclW = measureTextWidth("!", titleScale);
+        const int exclX = static_cast<int>(std::lround(iconCx - static_cast<float>(exclW) * 0.5f));
+        const int exclY = titleRowY + (titleRowH - kGlyphH * titleScale) / 2;
+        drawTextPass(surf, exclX, exclY, titleScale, "!", line1Color, 1.0f);
+    }
 
     const int titleTextX = titleRowX + iconDiameter + iconGap;
     const int titleTextY = titleRowY + (titleRowH - kGlyphH * titleScale) / 2;

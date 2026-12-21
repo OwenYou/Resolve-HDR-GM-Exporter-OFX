@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 namespace hdrgm {
 
@@ -10,6 +11,33 @@ struct OverlayRect {
     int x2 = 0;
     int y2 = 0;
 };
+
+enum class OverlayAlertStyle : int {
+    Error = 0,
+    Success = 1,
+};
+
+struct FrameFingerprint {
+    int width = 0;
+    int height = 0;
+    std::vector<float> samples;  // 16x16 grid RGB float32 samples
+
+    bool valid() const { return width > 0 && height > 0 && !samples.empty(); }
+};
+
+// Sample an evenly spaced 16x16 RGB grid from an RGBA float32 buffer so the plugin can detect
+// when the host switches frames or the user adjusts color grading.
+FrameFingerprint computeFrameFingerprintRgba(
+    const void* basePtr,
+    int rowBytes,
+    int width,
+    int height);
+
+// Returns true when dimensions differ or any sampled RGB channel diverges beyond tolerance.
+bool frameFingerprintChanged(
+    const FrameFingerprint& baseline,
+    const FrameFingerprint& current,
+    float maxChannelTolerance = 1.5e-3f);
 
 // Draw a top-left translucent HUD pill badge directly onto an RGBA float PQ image
 // indicating that the displayed frame is a plugin-rendered SDR preview.
@@ -33,9 +61,8 @@ void drawSdrPreviewOverlayRgba(
     const std::string& detail,
     float diffuseWhiteNits);
 
-// Draw a prominent centered translucent warning/error card onto an RGBA float PQ image
-// so capture/export errors (such as Proxy Resolution blocks) are unmistakably visible in
-// the viewer for a short duration.
+// Draw a prominent centered translucent status card (Error or Success) onto an RGBA float PQ
+// image so export results and capture/export errors are clearly visible in the viewer.
 void drawCenterAlertOverlayRgba(
     void* dstBasePtr,
     int dstRowBytes,
@@ -45,6 +72,7 @@ void drawCenterAlertOverlayRgba(
     const std::string& title,
     const std::string& line1,
     const std::string& line2,
-    float diffuseWhiteNits = 203.0f);
+    float diffuseWhiteNits = 203.0f,
+    OverlayAlertStyle style = OverlayAlertStyle::Error);
 
 }  // namespace hdrgm
