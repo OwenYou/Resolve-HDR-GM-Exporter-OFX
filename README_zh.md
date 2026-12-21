@@ -23,8 +23,12 @@
     - **双输入端口连线**（调色页面节点图）：将 SDR 分支接入节点的可选绿色输入端口 `SDR Input`，点击 **导出 GainMap JPG** 即可一键导出。
     - **单输入两步采集**（时间线节点 / Multi Master / 调色版本切换工作流）：在 HDR 视图下点击 **采集 HDR**，切换到 SDR 视图后点击 **采集 SDR**，再点击 **导出 GainMap JPG**（或勾选 **采集 SDR 后自动导出**）。采集帧保存在进程级线程安全缓存中，切换调色版本或 Multi Master 视图不会丢失已采集的槽位。
     - 手动 SDR 输入支持 `Display P3 (G2.2)`、`Rec.709 (G2.4)`、`sRGB (G2.2)`（均为纯幂次 Gamma 曲线，自动映射至 Display P3 纯 γ2.2）。
-- **独立只读“状态”分栏与自动刷新**：通过 **状态** 分栏下的 4 个静态只读标签（`当前状态`、`最近文件`、`HDR 缓存`、`SDR 缓存`）实时展示进度与结果，采集或导出完成后自动刷新所有存活插件实例，无需手动刷新。
-- **全静态链接、零外部运行依赖**：将内置定制版 `libultrahdr`（纯 γ2.2 `srgbOetf`/`srgbInvOetf`、`uhdr_enc_set_force_rgb_gainmap_metadata`、`UHDR_WRITE_XMP`、`UHDR_WRITE_ISO`，采用 API-1 编码路径且 HDR/SDR 均以 Display P3 编码、`use_base_cg=true`）与静态 `libjpeg-turbo` 直接静态链接进每个 `.ofx` 二进制并隐藏内部符号（仅导出 `OfxGetNumberOfPlugins` 与 `OfxGetPlugin`）。
+- **独立只读“状态”分栏与画面中央状态/告警卡片**：通过 **状态** 分栏下的 4 个静态只读标签（`当前状态`、`最近文件`、`HDR 缓存`、`SDR 缓存`）实时展示进度与结果并自动刷新所有存活实例；采集/导出报错（红橙色卡片，停留 4.5 秒）与导出成功（翡翠绿色卡片，展示分辨率、体积、耗时、EXIF 项数与文件名，停留 3 秒）还会在画面正中央以 PQ 安全亮度清晰弹出，一旦切换帧/照片或调整调色即自动打断消失。
+- **源照片 EXIF 保留与源文件名命名（全系 RAW + HEIC + JPEG）**：
+  - 在达芬奇 Photo 页与 Color 页单照片节点自动读取源文件路径（`OfxImageEffectPropSrcFilePath`），内置静态链接 **Exiv2 v0.28.9**（启用 BMFF 与镜头库，原生支持 **DNG、CR3、ARW、RAF、NEF、CR2、ORF、RW2、PEF、SRW、HEIC/HEIF、AVIF、TIFF、JPEG** 及 Windows 中文/Unicode 路径）。
+  - 自动执行 RAW → JPEG EXIF 清洗：剔除 RAW 内部像素布局/DNG 标定标签与旧缩略图，从 MakerNote 提取镜头名与 ISO 补全至标准字段，强制 `Orientation = 1` 防止二次旋转，写入 `ColorSpace = 65535 (Uncalibrated)` 与导出分辨率，经 `libultrahdr` 封装进输出 JPEG APP1 段。
+  - 在 **保留源图 EXIF** 上方提供一行简短 **EXIF 状态** 摘要，并提供 **使用源文件名** 开关；时间线节点无法获取源路径或无可读取 EXIF 时自动置灰。
+- **全静态链接、零外部运行依赖**：将内置定制版 `libultrahdr`（纯 γ2.2 `srgbOetf`/`srgbInvOetf`、`uhdr_enc_set_force_rgb_gainmap_metadata`、`UHDR_WRITE_XMP`、`UHDR_WRITE_ISO`，采用 API-1 编码路径且 HDR/SDR 均以 Display P3 编码、`use_base_cg=true`）、静态 `Exiv2 v0.28.9` 与静态 `libjpeg-turbo` 直接静态链接进每个 `.ofx` 二进制并隐藏内部符号（仅导出 `OfxGetNumberOfPlugins` 与 `OfxGetPlugin`）。
 - **缩略图过滤与代理分辨率保护**：自动忽略达芬奇调色页面的节点/画廊小缩略图渲染，并在未开启 `允许代理分辨率` 时自动拦截一半/四分之一 `时间线代理分辨率` 下的误采集。
 
 ## 在 DaVinci Resolve 中使用
@@ -70,9 +74,12 @@
 | **输出目录** | `桌面/HDRGainMap_Exports` | 导出目标文件夹（完整支持 UTF-8 / 中文路径）。 |
 | **选择目录...** | 按钮 | 调用系统原生文件夹选择框（`IFileOpenDialog` / `NSOpenPanel`）。 |
 | **打开输出目录** | 按钮 | 在资源管理器 / 访达中打开输出目录（若不存在则自动创建）。 |
+| **使用源文件名** | `关闭` | 使用源照片文件名替代 `文件名前缀`（生效时自动置灰 `文件名前缀`）；时间线节点等无法获取源路径时自动置灰。 |
 | **文件名前缀** | `GainMap` | 导出文件的基础前缀，输出扩展名固定为 `.uhdr.jpg`。 |
 | **附加时间戳与帧号** | `开启` | 自动附加 `_YYYYMMDD_HHMMSS_f<帧号>`，防止覆盖历史导出。 |
-| **允许代理分辨率** | `关闭` | 关闭时（推荐），若时间线代理分辨率设为一半或四分之一会拦截采集。 |
+| **EXIF 状态** | 只读 | 一行简短展示探测到的源图 EXIF 摘要（机型、焦距、光圈、快门、ISO 与项数）或不可用原因。 |
+| **保留源图 EXIF** | `开启` | 将源照片（RAW/HEIC/JPEG）清洗后的拍摄元数据写入导出的 GainMap JPEG；无法获取源路径或无可读 EXIF 时自动置灰。 |
+| **允许代理分辨率** | `关闭` | 关闭时（推荐），若当前 `RenderScale < 1.0x`（如一半/四分之一时间线代理分辨率）会拦截采集并在状态栏与画面中央弹出明确告警。 |
 
 ### 输入色彩空间
 
@@ -109,8 +116,8 @@
 | **版本** | 语义化版本号（`major.minor.bugfix`，从 `0.1.0` 起）。 |
 | **构建号** | 精确到秒的构建时间戳（`YYYYMMDD-HHMMSS`，每次构建自动刷新）。 |
 | **Git 提交** | 构建所对应的短 Git Commit 哈希（若存在未提交修改则附带 `-dirty` 后缀，鼠标悬停提示完整 40 位哈希）。 |
-| **开源协议** | 本项目协议（`MIT 开源协议`，完整协议位于插件包 `Contents/Resources/licenses/`）。 |
-| **开源组件** | 内嵌开源库列表（`libultrahdr`、`OpenFX`、`libjpeg-turbo`）。 |
+| **开源协议** | 本项目协议（`GNU GPL v3+`，完整协议位于插件包 `Contents/Resources/licenses/`）。 |
+| **开源组件** | 内嵌开源库列表（`libultrahdr`、`Exiv2`、`OpenFX`、`libjpeg-turbo`）。 |
 | **Gain Map 声明** | 来自 `libultrahdr` 的必需 Adobe Gain Map 合规声明。 |
 
 ## 编译指南
@@ -164,13 +171,14 @@ build-win64\test_pipeline.exe
 - `src/i18n.h`：编译期中/英双语字符串表与独立插件标识符定义（`HDRGM_LANG_ZH=0|1`）。
 - `src/plugin.h`、`src/plugin.cpp`：OpenFX 插件入口、参数界面、`isIdentity()` 透传、缩略图/代理保护、全实例状态同步与只读“关于”分栏。
 - `src/color_pipeline.h`、`src/color_pipeline.cpp`：多线程 C++17 色彩管线（PQ EOTF/OETF、LUT 加速 SDR-to-HDR 预览色彩管理、Bradford 色适应矩阵、ACES 1.3 RGC、`RCM DRT` / `Reinhard` / `Clip`、RGBA1010102 与 RGBA8888 打包）。
-- `src/preview_overlay.h`、`src/preview_overlay.cpp`：分辨率自适应左上角 HUD 徽章渲染模块（PQ 线性光域安全亮度绘制）。
-- `src/uhdr_exporter.h`、`src/uhdr_exporter.cpp`：API-1 `libultrahdr` 编码封装与 UTF-8 文件写入。
-- `src/frame_cache.h`、`src/frame_cache.cpp`：进程级线程安全 HDR/SDR 单帧缓存与原子 `StatusSnapshot`。
+- `src/exif_metadata.h`、`src/exif_metadata.cpp`：静态链接的 Exiv2 v0.28.9 元数据读取（含 Windows UTF-8 宽路径 BasicIo）、RAW → JPEG EXIF 清洗、简短状态摘要与 APP1 编码模块。
+- `src/preview_overlay.h`、`src/preview_overlay.cpp`：分辨率自适应 PQ 线性光域 HUD 渲染模块（左上角 SDR 预览徽章、画面中央报错/成功卡片及用于自动打断的 16×16 稀疏 RGB 帧指纹）。
+- `src/uhdr_exporter.h`、`src/uhdr_exporter.cpp`：API-1 `libultrahdr` 编码封装（含可选 EXIF APP1 写入）与 UTF-8 文件写入。
+- `src/frame_cache.h`、`src/frame_cache.cpp`：进程级线程安全 HDR/SDR 单帧缓存（含源文件路径）与原子 `StatusSnapshot`。
 - `src/file_dialog*`：Windows（`IFileOpenDialog` / `ShellExecuteW`）与 macOS（`NSOpenPanel` / `NSWorkspace`）原生文件夹选择与定位。
 - `src/main_thread_dispatch*`：跨平台主界面线程派发器（Windows `HWND_MESSAGE`、macOS GCD 主队列）。
-- `third_party/`：内置定制版 `libultrahdr`、OpenFX 1.4 C++ Support 库及 Windows 静态 `libjpeg-turbo`。
-- `LICENSE`、`NOTICE.md`、`THIRD_PARTY_NOTICES.md`：项目 MIT 协议、必需合规归属声明、`libultrahdr` 本地修改清单及所有第三方完整协议原文（构建时自动打包进每个 `.ofx.bundle/Contents/Resources/licenses/`）。
+- `third_party/`：内置定制版 `libultrahdr`、裁剪版 `Exiv2 v0.28.9`、OpenFX 1.4 C++ Support 库及 Windows 静态 `libjpeg-turbo`。
+- `LICENSE`、`NOTICE.md`、`THIRD_PARTY_NOTICES.md`：项目 GPL-3.0-or-later 协议、必需合规归属声明、`libultrahdr` 本地修改清单及第三方开源组件声明（构建时自动打包进每个 `.ofx.bundle/Contents/Resources/licenses/`）。
 - `tests/test_pipeline.cpp`：独立 C++ 自测与 raw float32 命令行编码验证工具。
 
 ## 版本规范
@@ -188,9 +196,9 @@ build-win64\test_pipeline.exe
 
 ## 开源协议与第三方合规声明
 
-本仓库中的原创代码、构建脚本与文档采用 **[MIT License](LICENSE)** 开源协议（`Copyright (c) 2026 HDR GainMap Exporter Contributors`）。
+本项目采用 **[GNU General Public License v3.0 or later（GPL-3.0-or-later）](LICENSE)** 开源协议分发（`Copyright (c) 2026 HDR GainMap Exporter Contributors`），以兼容所有静态链接的第三方组件。
 
-本项目引入并静态链接了多项第三方开源组件（`libultrahdr`、`Google image_io`、`modp_b64`、`OpenFX 1.4`、`libjpeg-turbo`）。每次构建都会自动将 `LICENSE`、`NOTICE.md` 与 `THIRD_PARTY_NOTICES.md` 打包至各插件包的 `Contents/Resources/licenses/` 目录中，以满足二进制分发的合规要求。
+本项目引入并静态链接了多项第三方开源组件（`libultrahdr`、`Google image_io`、`modp_b64`、`Exiv2`、`OpenFX 1.4`、`libjpeg-turbo`）。每次构建都会自动将 `LICENSE`、`NOTICE.md` 与 `THIRD_PARTY_NOTICES.md` 打包至各插件包的 `Contents/Resources/licenses/` 目录中，以满足二进制分发的合规要求。
 
 - This product includes Gain Map technology under license by Adobe.
 - This software is based in part on the work of the Independent JPEG Group.

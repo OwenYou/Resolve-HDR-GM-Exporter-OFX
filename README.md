@@ -23,8 +23,12 @@ A single build produces **both English and Simplified Chinese bundles** with dis
     - **Dual-input wiring** (Color page node graph): connect your SDR branch to the optional `SDR Input` green input triangle and click **Export GainMap JPG** for 1-click export.
     - **Single-input two-step capture** (Timeline Node / Multi Master / Grade Version workflows): view HDR → click **Capture HDR**, switch to SDR → click **Capture SDR** → click **Export GainMap JPG** (or enable **Auto Export After Capture SDR**). Captured frames live in a process-wide thread-safe cache so switching Grade Versions or Multi Master views does not lose them.
     - Supports `Display P3 (G2.2)`, `Rec.709 (G2.4)`, and `sRGB (G2.2)` manual SDR inputs (pure power gamma curves, automatically mapped to Display P3 pure γ2.2).
-- **Grouped read-only Status panel with automatic refresh**: Displays `State`, `Last File`, `HDR Slot`, and `SDR Slot` as four static labels inside a dedicated **Status** section and refreshes automatically across live plugin instances as soon as capture or export completes.
-- **Self-contained static linkage**: Statically links the vendored patched `libultrahdr` (pure γ2.2 `srgbOetf`/`srgbInvOetf`, `uhdr_enc_set_force_rgb_gainmap_metadata`, `UHDR_WRITE_XMP`, `UHDR_WRITE_ISO`, API-1 encoding path with Display P3 base & alternate renditions, `use_base_cg=true`) and static `libjpeg-turbo` directly into each `.ofx` binary with hidden internal symbols (only `OfxGetNumberOfPlugins` and `OfxGetPlugin` are exported).
+- **Grouped read-only Status panel & centered viewer status cards**: Displays `State`, `Last File`, `HDR Slot`, and `SDR Slot` as four static labels inside a dedicated **Status** section and refreshes automatically across live plugin instances. Capture/export errors (crimson card, 4.5s) and successful exports (emerald-green card with resolution, size, timing, EXIF count, and filename, 3.0s) are also rendered prominently in the center of the viewer in PQ-safe linear light—and immediately auto-dismiss the moment you switch frames/photos or adjust color grading.
+- **Source Photo EXIF Preservation & Source Filename Naming (RAW + JPEG + HEIC)**:
+  - Automatically probes DaVinci Resolve's source file path (`OfxImageEffectPropSrcFilePath`) on Photo Page and Color Page clip nodes via statically linked **Exiv2 v0.28.9** (with BMFF + lens databases enabled, supporting **DNG, CR3, ARW, RAF, NEF, CR2, ORF, RW2, PEF, SRW, HEIC/HEIF, AVIF, TIFF, JPEG**, including Unicode/CJK paths on Windows).
+  - Sanitizes EXIF for JPEG export: strips RAW pixel-layout/DNG calibration tags and stale IFD1 thumbnails, promotes MakerNote lens/ISO fields to standard EXIF tags, resets `Orientation = 1` (preventing double-rotation), sets `ColorSpace = 65535 (Uncalibrated)`, updates `PixelXDimension / PixelYDimension`, and embeds the cleaned APP1 block via `libultrahdr`.
+  - Displays a concise 1-line **EXIF Status** summary right above **Preserve Source EXIF** and provides a **Use Source Filename** toggle; both controls automatically disable (grey out) whenever source path or readable EXIF is unavailable (e.g. Timeline nodes).
+- **Self-contained static linkage**: Statically links the vendored patched `libultrahdr` (pure γ2.2 `srgbOetf`/`srgbInvOetf`, `uhdr_enc_set_force_rgb_gainmap_metadata`, `UHDR_WRITE_XMP`, `UHDR_WRITE_ISO`, API-1 encoding path with Display P3 base & alternate renditions, `use_base_cg=true`), static `Exiv2 v0.28.9`, and static `libjpeg-turbo` directly into each `.ofx` binary with hidden internal symbols (only `OfxGetNumberOfPlugins` and `OfxGetPlugin` are exported).
 - **Thumbnail & Proxy protection**: Automatically ignores DaVinci Resolve's small Color-page thumbnail renders and blocks accidental Half/Quarter `Timeline Proxy Resolution` captures unless `Allow Proxy Resolution` is enabled.
 
 ## Usage in DaVinci Resolve
@@ -70,9 +74,12 @@ A single build produces **both English and Simplified Chinese bundles** with dis
 | **Output Folder** | `Desktop/HDRGainMap_Exports` | Destination folder for exported files (supports UTF-8 / CJK paths). |
 | **Browse Folder...** | Button | Open the native OS folder picker (`IFileOpenDialog` / `NSOpenPanel`). |
 | **Open Output Folder** | Button | Open the output directory in Explorer / Finder (creates it if missing). |
+| **Use Source Filename** | `Off` | Use the source photo's filename stem instead of `Filename Prefix` (disables `Filename Prefix` while active). Automatically disabled when Resolve does not expose a source path (e.g. Timeline node). |
 | **Filename Prefix** | `GainMap` | Base filename prefix; output extension is always `.uhdr.jpg`. |
 | **Append Timestamp and Frame** | `On` | Appends `_YYYYMMDD_HHMMSS_f<frame>` to avoid overwriting earlier exports. |
-| **Allow Proxy Resolution** | `Off` | When off (recommended), blocks captures if Timeline Proxy Resolution is Half or Quarter. |
+| **EXIF Status** | Read-only | Concise 1-line summary of detected source EXIF (camera, focal length, aperture, shutter, ISO, tag count) or reason when unavailable. |
+| **Preserve Source EXIF** | `On` | Copy sanitized camera/lens/exposure/GPS EXIF from the source photo (RAW/HEIC/JPEG) into the exported GainMap JPEG. Automatically disabled when no source path or readable EXIF is available. |
+| **Allow Proxy Resolution** | `Off` | When off (recommended), blocks captures if `RenderScale < 1.0x` (e.g. Half/Quarter Timeline Proxy Resolution) and shows a clear Status + centered viewer alert. |
 
 ### Input Color Spaces
 
@@ -109,8 +116,8 @@ A single build produces **both English and Simplified Chinese bundles** with dis
 | **Version** | Semantic version (`major.minor.bugfix`, starting from `0.1.0`). |
 | **Build** | Exact build timestamp (`YYYYMMDD-HHMMSS`, precise to the second, refreshed on every build). |
 | **Git Commit** | Short Git commit hash (with `-dirty` suffix if built from uncommitted tracked changes; full 40-char SHA shown in tooltip). |
-| **License** | Project license (`MIT License`, pointing to bundled license files in `Contents/Resources/licenses/`). |
-| **Third-Party** | Summary of embedded open-source libraries (`libultrahdr`, `OpenFX`, `libjpeg-turbo`). |
+| **License** | Project license (`GNU GPL v3+`, pointing to bundled license files in `Contents/Resources/licenses/`). |
+| **Third-Party** | Summary of embedded open-source libraries (`libultrahdr`, `Exiv2`, `OpenFX`, `libjpeg-turbo`). |
 | **Gain Map Notice** | Required Adobe Gain Map attribution notice from `libultrahdr`. |
 
 ## Building
@@ -164,13 +171,14 @@ build-win64\test_pipeline.exe
 - `src/i18n.h`: Compile-time English / Simplified Chinese string table and distinct plugin identifiers (`HDRGM_LANG_ZH=0|1`).
 - `src/plugin.h`, `src/plugin.cpp`: OpenFX plugin entry, UI parameters, `isIdentity()` passthrough, thumbnail/proxy guards, live-instance status sync, and read-only About section.
 - `src/color_pipeline.h`, `src/color_pipeline.cpp`: Multi-threaded C++17 color math (PQ EOTF/OETF, LUT-accelerated SDR-to-HDR preview color management, Bradford CAT matrices, ACES 1.3 RGC, `RCM DRT` / `Reinhard` / `Clip`, RGBA1010102 & RGBA8888 packing).
-- `src/preview_overlay.h`, `src/preview_overlay.cpp`: Resolution-adaptive top-left HUD badge renderer in PQ linear light for SDR preview indication.
-- `src/uhdr_exporter.h`, `src/uhdr_exporter.cpp`: API-1 `libultrahdr` encoder wrapper and UTF-8 file writer.
-- `src/frame_cache.h`, `src/frame_cache.cpp`: Process-wide thread-safe HDR/SDR single-frame cache and atomic `StatusSnapshot`.
+- `src/exif_metadata.h`, `src/exif_metadata.cpp`: Statically linked Exiv2 v0.28.9 metadata reader (with Windows UTF-8 wide-path BasicIo), RAW-to-JPEG EXIF sanitizer, concise status formatter, and APP1 encoder.
+- `src/preview_overlay.h`, `src/preview_overlay.cpp`: Resolution-adaptive PQ linear-light HUD renderers (top-left SDR preview badge, centered Error/Success status cards, and 16×16 sparse RGB frame fingerprinting for auto-dismissal).
+- `src/uhdr_exporter.h`, `src/uhdr_exporter.cpp`: API-1 `libultrahdr` encoder wrapper (with optional EXIF APP1 embedding) and UTF-8 file writer.
+- `src/frame_cache.h`, `src/frame_cache.cpp`: Process-wide thread-safe HDR/SDR single-frame cache (including source file path) and atomic `StatusSnapshot`.
 - `src/file_dialog*`: Native Windows (`IFileOpenDialog` / `ShellExecuteW`) and macOS (`NSOpenPanel` / `NSWorkspace`) folder picker & reveal helpers.
 - `src/main_thread_dispatch*`: Cross-platform main-GUI-thread dispatcher (`HWND_MESSAGE` on Windows, GCD main queue on macOS).
-- `third_party/`: Vendored patched `libultrahdr`, OpenFX 1.4 C++ Support library, and prebuilt Windows static `libjpeg-turbo`.
-- `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`: Project MIT license, mandatory attribution notices, `libultrahdr` patch disclosure, and verbatim third-party license texts (also packaged into each `.ofx.bundle/Contents/Resources/licenses/`).
+- `third_party/`: Vendored patched `libultrahdr`, trimmed `Exiv2 v0.28.9`, OpenFX 1.4 C++ Support library, and prebuilt Windows static `libjpeg-turbo`.
+- `LICENSE`, `NOTICE.md`, `THIRD_PARTY_NOTICES.md`: Project GPL-3.0-or-later license, mandatory attribution notices, `libultrahdr` patch disclosure, and third-party license notices (also packaged into each `.ofx.bundle/Contents/Resources/licenses/`).
 - `tests/test_pipeline.cpp`: Standalone C++ verification test suite and raw float32 CLI encoder.
 
 ## Versioning
@@ -188,9 +196,9 @@ This project follows **Semantic Versioning** (`major.minor.bugfix`, starting fro
 
 ## License & Third-Party Notices
 
-Original code, scripts, and documentation in this repository are licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 HDR GainMap Exporter Contributors`).
+This project is distributed under the **[GNU General Public License v3.0 or later (GPL-3.0-or-later)](LICENSE)** (`Copyright (c) 2026 HDR GainMap Exporter Contributors`), ensuring full compatibility across all statically linked dependencies.
 
-This project incorporates and statically links open-source third-party components (`libultrahdr`, `Google image_io`, `modp_b64`, `OpenFX 1.4`, and `libjpeg-turbo`). Every built `.ofx.bundle` automatically includes `LICENSE`, `NOTICE.md`, and `THIRD_PARTY_NOTICES.md` under `Contents/Resources/licenses/` for binary redistribution compliance.
+This project incorporates and statically links open-source third-party components (`libultrahdr`, `Google image_io`, `modp_b64`, `Exiv2`, `OpenFX 1.4`, and `libjpeg-turbo`). Every built `.ofx.bundle` automatically includes `LICENSE`, `NOTICE.md`, and `THIRD_PARTY_NOTICES.md` under `Contents/Resources/licenses/` for binary redistribution compliance.
 
 - This product includes Gain Map technology under license by Adobe.
 - This software is based in part on the work of the Independent JPEG Group.
