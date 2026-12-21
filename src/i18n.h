@@ -123,6 +123,12 @@ constexpr const char* kHintOpenFolder = HDRGM_TR(
     "Reveal the output folder in Explorer / Finder.",
     "在资源管理器 / 访达中打开输出目录。");
 
+constexpr const char* kLabelUseSourceFilename = HDRGM_TR("Use Source Filename", "使用源文件名");
+constexpr const char* kShortUseSourceFilename = HDRGM_TR("Source Name", "源文件名");
+constexpr const char* kHintUseSourceFilename = HDRGM_TR(
+    "Use the source photo's filename stem instead of Filename Prefix. Automatically disabled when DaVinci Resolve does not expose a source file path (e.g. Timeline node).",
+    "使用源照片的文件名作为导出名称，替代“文件名前缀”。当达芬奇无法提供源文件路径时（例如挂在时间线节点上）自动置灰。");
+
 constexpr const char* kLabelFilenamePrefix = HDRGM_TR("Filename Prefix", "文件名前缀");
 constexpr const char* kShortFilenamePrefix = HDRGM_TR("Prefix", "前缀");
 constexpr const char* kHintFilenamePrefix = HDRGM_TR(
@@ -134,6 +140,21 @@ constexpr const char* kShortAppendTimestamp = HDRGM_TR("Timestamp", "时间戳")
 constexpr const char* kHintAppendTimestamp = HDRGM_TR(
     "Append _YYYYMMDD_HHMMSS_f<frame> to prevent overwriting previous exports.",
     "自动附加 _YYYYMMDD_HHMMSS_f<帧号> 后缀，避免覆盖历史导出文件。");
+
+constexpr const char* kLabelExifStatus = HDRGM_TR("EXIF Status", "EXIF 状态");
+constexpr const char* kShortExifStatus = HDRGM_TR("EXIF", "EXIF");
+constexpr const char* kHintExifStatus = HDRGM_TR(
+    "Summary of readable EXIF metadata detected from the source photo.",
+    "从源照片探测到的可读 EXIF 元数据摘要。");
+constexpr const char* kDefaultExifStatus = HDRGM_TR(
+    "Unavailable (no source path)",
+    "不可用（未检测到源路径）");
+
+constexpr const char* kLabelPreserveExif = HDRGM_TR("Preserve Source EXIF", "保留源图 EXIF");
+constexpr const char* kShortPreserveExif = HDRGM_TR("Preserve EXIF", "保留 EXIF");
+constexpr const char* kHintPreserveExif = HDRGM_TR(
+    "Copy sanitized camera/lens/exposure/GPS EXIF from the source photo (RAW/DNG/CR3/ARW/RAF/NEF/HEIC/JPEG) into the exported GainMap JPEG. Orientation is reset to 1 and thumbnails/RAW layout tags are stripped. Automatically disabled when no readable EXIF is available.",
+    "将源照片（RAW/DNG/CR3/ARW/RAF/NEF/HEIC/JPEG）的拍摄元数据（相机/镜头/曝光/GPS 等）清洗后写入导出的 GainMap JPEG（自动扶正方向为 1 并剔除旧缩略图与 RAW 内部标签）。当拿不到源路径或无可读取 EXIF 时自动置灰。");
 
 constexpr const char* kLabelAllowProxy = HDRGM_TR("Allow Proxy Resolution", "允许代理分辨率");
 constexpr const char* kShortAllowProxy = HDRGM_TR("Allow Proxy", "允许代理");
@@ -264,16 +285,16 @@ constexpr const char* kHintAboutGitCommitPrefix = HDRGM_TR(
     "本次构建所对应的 Git Commit 哈希：");
 
 constexpr const char* kLabelAboutLicense = HDRGM_TR("License", "开源协议");
-constexpr const char* kValAboutLicense = HDRGM_TR("MIT License", "MIT 开源协议");
+constexpr const char* kValAboutLicense = HDRGM_TR("GNU GPL v3+", "GNU GPL v3+");
 constexpr const char* kHintAboutLicense = HDRGM_TR(
-    "Copyright (c) 2026 HDR GainMap Exporter Contributors. Licensed under the MIT License. See LICENSE, NOTICE.md, and THIRD_PARTY_NOTICES.md in Contents/Resources/licenses/.",
-    "Copyright (c) 2026 HDR GainMap Exporter Contributors。采用 MIT 开源协议发布，完整协议与第三方声明见插件包 Contents/Resources/licenses/ 下的 LICENSE、NOTICE.md 与 THIRD_PARTY_NOTICES.md。");
+    "Copyright (c) 2026 HDR GainMap Exporter Contributors. Licensed under GNU GPL v3 or later (compatible with statically linked Exiv2 GPLv2+ and libultrahdr Apache-2.0/MIT). See LICENSE, NOTICE.md, and THIRD_PARTY_NOTICES.md in Contents/Resources/licenses/.",
+    "Copyright (c) 2026 HDR GainMap Exporter Contributors。采用 GNU GPL v3 及以上开源协议发布（兼容静态链接的 Exiv2 GPLv2+ 与 libultrahdr Apache-2.0/MIT），完整协议与第三方声明见插件包 Contents/Resources/licenses/ 下的 LICENSE、NOTICE.md 与 THIRD_PARTY_NOTICES.md。");
 
 constexpr const char* kLabelAboutThirdParty = HDRGM_TR("Third-Party", "开源组件");
-constexpr const char* kValAboutThirdParty = "libultrahdr, OpenFX, libjpeg-turbo";
+constexpr const char* kValAboutThirdParty = "libultrahdr, Exiv2, OpenFX, libjpeg-turbo";
 constexpr const char* kHintAboutThirdParty = HDRGM_TR(
-    "Includes libultrahdr (Apache-2.0 / MIT), Google image_io (Apache-2.0), modp_b64 (BSD-3-Clause), OpenFX 1.4 Support (BSD-3-Clause), and libjpeg-turbo (IJG / BSD-3-Clause / zlib). This software is based in part on the work of the Independent JPEG Group.",
-    "内嵌开源组件：libultrahdr（Apache-2.0 / MIT）、Google image_io（Apache-2.0）、modp_b64（BSD-3-Clause）、OpenFX 1.4 Support（BSD-3-Clause）与 libjpeg-turbo（IJG / BSD-3-Clause / zlib）。This software is based in part on the work of the Independent JPEG Group.");
+    "Includes libultrahdr (Apache-2.0 / MIT), Google image_io (Apache-2.0), modp_b64 (BSD-3-Clause), Exiv2 (GPL-2.0-or-later), OpenFX 1.4 Support (BSD-3-Clause), and libjpeg-turbo (IJG / BSD-3-Clause / zlib). This software is based in part on the work of the Independent JPEG Group.",
+    "内嵌开源组件：libultrahdr（Apache-2.0 / MIT）、Google image_io（Apache-2.0）、modp_b64（BSD-3-Clause）、Exiv2（GPL-2.0-or-later）、OpenFX 1.4 Support（BSD-3-Clause）与 libjpeg-turbo（IJG / BSD-3-Clause / zlib）。This software is based in part on the work of the Independent JPEG Group.");
 
 constexpr const char* kLabelAboutGainMapNotice = HDRGM_TR("Gain Map Notice", "Gain Map 声明");
 constexpr const char* kValAboutGainMapNotice =
@@ -287,6 +308,7 @@ constexpr const char* kStatusIdle = HDRGM_TR("Idle", "空闲");
 constexpr const char* kStatusEmpty = HDRGM_TR("Empty", "空");
 constexpr const char* kStatusCacheCleared = HDRGM_TR("Cache cleared", "缓存已清空");
 constexpr const char* kStatusSavedPrefix = HDRGM_TR("Saved ", "已保存 ");
+constexpr const char* kStatusExifSuffix = HDRGM_TR(", EXIF", ", 含 EXIF");
 constexpr const char* kStatusErrorPrefix = HDRGM_TR("Error: ", "错误: ");
 constexpr const char* kStatusProxyPrefix = HDRGM_TR("Blocked proxy (", "已拦截代理帧 (");
 constexpr const char* kStatusProxySuffix = HDRGM_TR("x) - use Full Proxy", "x) - 请切换完整分辨率");

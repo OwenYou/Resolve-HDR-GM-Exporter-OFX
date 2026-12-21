@@ -1,5 +1,7 @@
 #include "uhdr_exporter.h"
 
+#include "exif_metadata.h"
+
 #include <ultrahdr_api.h>
 
 #include <algorithm>
@@ -66,7 +68,11 @@ bool encodeUltraHdrJpeg(
     int height,
     const ExportConfig& cfg,
     std::vector<uint8_t>& outJpegBytes,
-    std::string& outError) {
+    std::string& outError,
+    bool* outExifWritten,
+    int* outExifTagCount) {
+    if (outExifWritten) *outExifWritten = false;
+    if (outExifTagCount) *outExifTagCount = 0;
     if (!hdrRgb || width <= 0 || height <= 0) {
         outError = "Invalid HDR image dimensions or buffer.";
         return false;
@@ -161,8 +167,29 @@ bool encodeUltraHdrJpeg(
         return false;
     if (!checkUhdr(uhdr_enc_set_target_display_peak_brightness(guard.enc, peakNits), "set_target_display_peak_brightness", outError))
         return false;
+
+    std::vector<uint8_t> exifApp1Payload;
+    bool exifWritten = false;
+    int exifTags = 0;
+    if (cfg.preserveExif && !cfg.exifSourcePath.empty()) {
+        std::string exifErr;
+        if (buildCleanExifForJpegExport(cfg.exifSourcePath, width, height, exifApp1Payload, exifErr, &exifTags) &&
+            !exifApp1Payload.empty()) {
+            uhdr_mem_block_t exifBlock{};
+            exifBlock.data = exifApp1Payload.data();
+            exifBlock.data_sz = exifApp1Payload.size();
+            exifBlock.capacity = exifApp1Payload.size();
+            if (uhdr_enc_set_exif_data(guard.enc, &exifBlock).error_code == UHDR_CODEC_OK) {
+                exifWritten = true;
+            }
+        }
+    }
+
     if (!checkUhdr(uhdr_encode(guard.enc), "encode", outError))
         return false;
+
+    if (outExifWritten) *outExifWritten = exifWritten;
+    if (outExifTagCount) *outExifTagCount = exifWritten ? exifTags : 0;
 
     uhdr_compressed_image_t* stream = uhdr_get_encoded_stream(guard.enc);
     if (!stream || !stream->data || stream->data_sz == 0) {
@@ -188,7 +215,9 @@ ExportResult exportUltraHdrJpegToFile(
     const auto t0 = std::chrono::steady_clock::now();
 
     std::vector<uint8_t> jpegBytes;
-    if (!encodeUltraHdrJpeg(hdrRgb, manualSdrRgb, width, height, cfg, jpegBytes, res.errorMessage)) {
+    if (!encodeUltraHdrJpeg(
+            hdrRgb, manualSdrRgb, width, height, cfg, jpegBytes, res.errorMessage,
+            &res.exifWritten, &res.exifTagCount)) {
         return res;
     }
 

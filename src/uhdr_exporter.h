@@ -15,6 +15,8 @@ struct ExportConfig {
     int gainmapScale = 1;          // [1, 128]
     float gainmapGamma = 1.0f;     // > 0
     bool forceRgbMetadata = false; // Force 3-ch ISO 21496-1 metadata (incompatible with monoGainmap)
+    bool preserveExif = false;     // Read & sanitize EXIF from exifSourcePath into output APP1
+    std::string exifSourcePath;    // UTF-8 source photo path (JPEG/RAW/HEIC/TIFF)
 };
 
 struct ExportResult {
@@ -23,6 +25,8 @@ struct ExportResult {
     std::string outputPath;
     size_t outputBytes = 0;
     double elapsedMs = 0.0;
+    bool exifWritten = false;
+    int exifTagCount = 0;
 };
 
 // Encode Ultra HDR JPEG bytes in memory (API-1: raw P3 PQ HDR + raw P3 G2.2 SDR).
@@ -36,7 +40,9 @@ bool encodeUltraHdrJpeg(
     int height,
     const ExportConfig& cfg,
     std::vector<uint8_t>& outJpegBytes,
-    std::string& outError);
+    std::string& outError,
+    bool* outExifWritten = nullptr,
+    int* outExifTagCount = nullptr);
 
 // End-to-end encode and write to disk (UTF-8 outputPath).
 ExportResult exportUltraHdrJpegToFile(

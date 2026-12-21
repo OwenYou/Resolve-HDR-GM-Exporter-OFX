@@ -11,6 +11,7 @@ its own license as reproduced below.
 | **libultrahdr** (patched) | 1.4.0 | Dual: Apache-2.0 OR MIT (+ Adobe Gain Map NOTICE) | `third_party/libultrahdr/` (https://github.com/google/libultrahdr) |
 | **Google image_io** | snapshot 222429857 | Apache-2.0 | `third_party/libultrahdr/third_party/image_io/` |
 | **modp_b64 (stringencoders)** | 1.3 (Chromium patch) | BSD-3-Clause | `third_party/libultrahdr/third_party/image_io/src/modp_b64/` |
+| **Exiv2** | 0.28.9 | GPL-2.0-or-later | `third_party/exiv2/` (https://github.com/Exiv2/exiv2) |
 | **OpenFX 1.4 API & Support C++ Library** | 1.4 | BSD-3-Clause | `third_party/openfx/` (https://github.com/AcademySoftwareFoundation/openfx) |
 | **libjpeg-turbo** | 3.1.91 (Win64 prebuilt) / static system build (macOS) | IJG + Modified BSD-3-Clause + zlib | `third_party/prebuilt/win64/` (https://github.com/libjpeg-turbo/libjpeg-turbo) |
 
@@ -421,3 +422,12 @@ freely, subject to the following restrictions:
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
 ```
+
+---
+
+## 6. Exiv2
+
+- **Upstream**: https://github.com/Exiv2/exiv2
+- **Version**: 0.28.9
+- **License**: GNU General Public License v2.0 or later (`GPL-2.0-or-later`)
+- **Full license text**: See `third_party/exiv2/COPYING` in the source repository (and `LICENSE` in distributed bundles; combined binaries are distributed under `GPL-3.0-or-later` for compatibility with Apache-2.0 components).

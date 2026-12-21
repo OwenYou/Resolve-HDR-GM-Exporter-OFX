@@ -1,34 +1,27 @@
-MIT License
+GNU General Public License v3.0 or later (SPDX-License-Identifier: GPL-3.0-or-later)
 
+HDR GainMap Exporter OFX
 Copyright (c) 2026 HDR GainMap Exporter Contributors
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+You should have received a copy of the GNU General Public License along with
+this program. If not, see <https://www.gnu.org/licenses/gpl-3.0.html>.
 
 ---
 
 NOTE ON THIRD-PARTY COMPONENTS:
-This MIT License applies to the original source code, build scripts, and
-documentation authored for HDR GainMap Exporter OFX (including files under
-`src/`, `tests/`, `cmake/`, and `scripts/`).
-
-Third-party libraries vendored under `third_party/` and statically linked into
-distributed plugin binaries (`libultrahdr`, `image_io`, `modp_b64`, OpenFX 1.4
-API & Support Library, and `libjpeg-turbo`) remain subject to their own
-respective open-source licenses and attribution notices. See `NOTICE.md` and
-`THIRD_PARTY_NOTICES.md` for full details and verbatim license texts.
+Distributed plugin binaries statically link third-party open-source libraries
+vendored under `third_party/` (`libultrahdr` Apache-2.0/MIT, `image_io`
+Apache-2.0, `modp_b64` BSD-3-Clause, `Exiv2` GPL-2.0-or-later, OpenFX 1.4
+Support BSD-3-Clause, and `libjpeg-turbo` IJG/BSD-3-Clause/zlib). Combining
+Exiv2 (GPL-2.0-or-later) with Apache-2.0 components yields a combined work
+distributed under GPL-3.0-or-later. See `NOTICE.md` and
+`THIRD_PARTY_NOTICES.md` for full attributions and license details.

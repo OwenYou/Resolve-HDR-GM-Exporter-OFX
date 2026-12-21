@@ -1,5 +1,6 @@
 #include "build_info.h"
 #include "color_pipeline.h"
+#include "exif_metadata.h"
 #include "preview_overlay.h"
 #include "uhdr_exporter.h"
 
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -396,6 +398,150 @@ bool runSelfTests() {
                   << topLeftModified << " px, maxPQ=" << maxOverlayPq << ")\n";
     }
 
+    // 8. Exiv2 EXIF extraction, sanitization, and UltraHDR round-trip embedding self-test
+    {
+        if (extractFilenameStemUtf8("D:\\Photos\\L1013364.DNG") != "L1013364" ||
+            extractFilenameStemUtf8("/Users/test/IMG_0001.CR3") != "IMG_0001" ||
+            !extractFilenameStemUtf8("").empty()) {
+            std::cerr << "FAIL [ExifMetadata]: extractFilenameStemUtf8 mismatch\n";
+            return false;
+        }
+
+        // Empty / nonexistent path must cleanly report unavailable
+        const SourceExifInfo emptyInfo = inspectSourceExif("", false);
+        const SourceExifInfo missingInfo = inspectSourceExif("nonexistent_file_12345.dng", true);
+        if (emptyInfo.available || missingInfo.available) {
+            std::cerr << "FAIL [ExifMetadata]: expected unavailable for empty/missing path\n";
+            return false;
+        }
+
+        auto appendU16LE = [](std::vector<uint8_t>& buf, uint16_t v) {
+            buf.push_back(static_cast<uint8_t>(v & 0xFF));
+            buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+        };
+        auto appendU32LE = [](std::vector<uint8_t>& buf, uint32_t v) {
+            buf.push_back(static_cast<uint8_t>(v & 0xFF));
+            buf.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+            buf.push_back(static_cast<uint8_t>((v >> 16) & 0xFF));
+            buf.push_back(static_cast<uint8_t>((v >> 24) & 0xFF));
+        };
+        auto appendIfdEntry = [&](std::vector<uint8_t>& buf, uint16_t tag, uint16_t type, uint32_t count, uint32_t valOrOff) {
+            appendU16LE(buf, tag);
+            appendU16LE(buf, type);
+            appendU32LE(buf, count);
+            appendU32LE(buf, valOrOff);
+        };
+
+        // Build synthetic TIFF/EXIF payload with Make="SONY", Orientation=6, ExposureTime=1/250, ISO=400, ColorSpace=1 (sRGB)
+        std::vector<uint8_t> tiff;
+        tiff.push_back('I'); tiff.push_back('I');
+        appendU16LE(tiff, 0x002A);
+        appendU32LE(tiff, 8);
+
+        // IFD0 (3 entries): offset 8..50
+        appendU16LE(tiff, 3);
+        appendIfdEntry(tiff, 0x010F, 2, 5, 50);   // Make = "SONY"
+        appendIfdEntry(tiff, 0x0112, 3, 1, 6);    // Orientation = 6 (must be reset to 1!)
+        appendIfdEntry(tiff, 0x8769, 4, 1, 56);   // ExifIFD pointer
+        appendU32LE(tiff, 0);
+
+        // Offset 50: "SONY\0\0"
+        const char makeStr[] = "SONY";
+        tiff.insert(tiff.end(), makeStr, makeStr + 5);
+        tiff.push_back(0);
+
+        // Offset 56: ExifIFD (3 entries): 2 + 3*12 + 4 = 42 bytes -> offset 56..98
+        appendU16LE(tiff, 3);
+        appendIfdEntry(tiff, 0x829A, 5, 1, 98);   // ExposureTime = 1/250
+        appendIfdEntry(tiff, 0x8827, 3, 1, 400);  // ISO = 400
+        appendIfdEntry(tiff, 0xA001, 3, 1, 1);    // ColorSpace = sRGB (must become 65535!)
+        appendU32LE(tiff, 0);
+
+        // Offset 98: RATIONAL 1/250
+        appendU32LE(tiff, 1);
+        appendU32LE(tiff, 250);
+
+        // Wrap in minimal JPEG (SOI + APP1 Exif + EOI)
+        std::vector<uint8_t> jpg;
+        jpg.push_back(0xFF); jpg.push_back(0xD8);
+        jpg.push_back(0xFF); jpg.push_back(0xE1);
+        const uint16_t app1Len = static_cast<uint16_t>(2 + 6 + tiff.size());
+        jpg.push_back(static_cast<uint8_t>((app1Len >> 8) & 0xFF));
+        jpg.push_back(static_cast<uint8_t>(app1Len & 0xFF));
+        const uint8_t exifHdr[6] = {'E', 'x', 'i', 'f', 0, 0};
+        jpg.insert(jpg.end(), exifHdr, exifHdr + 6);
+        jpg.insert(jpg.end(), tiff.begin(), tiff.end());
+        jpg.push_back(0xFF); jpg.push_back(0xD9);
+
+        const std::filesystem::path tmpSrcJpg =
+            std::filesystem::temp_directory_path() / "hdrgm_exif_src_test.jpg";
+        const std::filesystem::path tmpOutUhdr =
+            std::filesystem::temp_directory_path() / "hdrgm_exif_out_test.uhdr.jpg";
+        {
+            std::ofstream out(tmpSrcJpg, std::ios::binary | std::ios::trunc);
+            out.write(reinterpret_cast<const char*>(jpg.data()),
+                      static_cast<std::streamsize>(jpg.size()));
+        }
+
+        const SourceExifInfo srcInfo = inspectSourceExif(tmpSrcJpg.string(), false);
+        if (!srcInfo.available || srcInfo.statusSummary.find("SONY") == std::string::npos ||
+            srcInfo.statusSummary.find("ISO400") == std::string::npos) {
+            std::cerr << "FAIL [ExifMetadata]: inspectSourceExif summary unexpected: "
+                      << srcInfo.statusSummary << "\n";
+            std::error_code ec;
+            std::filesystem::remove(tmpSrcJpg, ec);
+            return false;
+        }
+
+        // Encode UltraHDR JPEG with EXIF preserved and verify libultrahdr embeds it cleanly
+        constexpr int ew = 64, eh = 48;
+        std::vector<float> hdrBuf(static_cast<size_t>(ew) * eh * 3, 0.5f);
+        ExportConfig ecfg;
+        ecfg.preserveExif = true;
+        ecfg.exifSourcePath = tmpSrcJpg.string();
+
+        const ExportResult eres =
+            exportUltraHdrJpegToFile(hdrBuf.data(), nullptr, ew, eh, ecfg, tmpOutUhdr.string());
+        if (!eres.ok || !eres.exifWritten || eres.exifTagCount < 4) {
+            std::cerr << "FAIL [ExifMetadata]: UltraHDR export with EXIF failed: "
+                      << eres.errorMessage << " exifWritten=" << eres.exifWritten << "\n";
+            std::error_code ec;
+            std::filesystem::remove(tmpSrcJpg, ec);
+            std::filesystem::remove(tmpOutUhdr, ec);
+            return false;
+        }
+
+        // Read back exported UltraHDR JPEG via Exiv2 + libultrahdr decoder
+        std::vector<uint8_t> outBytes;
+        {
+            std::ifstream in(tmpOutUhdr, std::ios::binary);
+            outBytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+        }
+        uhdr_codec_private_t* dec = uhdr_create_decoder();
+        uhdr_compressed_image_t comp{};
+        comp.data = outBytes.data();
+        comp.data_sz = outBytes.size();
+        comp.capacity = outBytes.size();
+        uhdr_dec_set_image(dec, &comp);
+        const bool probeOk = (uhdr_dec_probe(dec).error_code == UHDR_CODEC_OK);
+        uhdr_mem_block_t* decExif = uhdr_dec_get_exif(dec);
+        const bool hasDecExif = (decExif && decExif->data && decExif->data_sz > 16);
+        const bool decOk = (uhdr_decode(dec).error_code == UHDR_CODEC_OK);
+        uhdr_release_decoder(dec);
+
+        const SourceExifInfo outInfo = inspectSourceExif(tmpOutUhdr.string(), false);
+        std::error_code ec;
+        std::filesystem::remove(tmpSrcJpg, ec);
+        std::filesystem::remove(tmpOutUhdr, ec);
+
+        if (!probeOk || !hasDecExif || !decOk || !outInfo.available ||
+            outInfo.statusSummary.find("SONY") == std::string::npos) {
+            std::cerr << "FAIL [ExifMetadata]: round-trip UltraHDR EXIF verification failed\n";
+            return false;
+        }
+        std::cout << "PASS [ExifMetadata]: Exiv2 + UltraHDR round-trip (" << outInfo.statusSummary << ")\n";
+    }
+
     return true;
 }
 
@@ -455,6 +601,28 @@ bool runRawDumpEncode(
 int main(int argc, char** argv) {
     if (argc == 1) {
         return runSelfTests() ? 0 : 1;
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--inspect-exif") {
+        using namespace hdrgm;
+        const std::string srcPath = argv[2];
+        const SourceExifInfo infoEn = inspectSourceExif(srcPath, false);
+        const SourceExifInfo infoZh = inspectSourceExif(srcPath, true);
+        std::cout << "File: " << srcPath << "\n"
+                  << "  Stem: " << extractFilenameStemUtf8(srcPath) << "\n"
+                  << "  Available: " << (infoEn.available ? "yes" : "no")
+                  << " (raw=" << infoEn.rawTagCount << ", cleaned=" << infoEn.cleanedTagCount << ")\n"
+                  << "  Summary EN: " << infoEn.statusSummary << "\n"
+                  << "  Summary ZH: " << infoZh.statusSummary << "\n";
+        std::vector<uint8_t> app1;
+        std::string err;
+        int tags = 0;
+        if (buildCleanExifForJpegExport(srcPath, 3840, 2560, app1, err, &tags)) {
+            std::cout << "  Encoded APP1: " << app1.size() << " bytes (" << tags << " tags)\n";
+        } else {
+            std::cout << "  Encode failed: " << err << "\n";
+            return 1;
+        }
+        return 0;
     }
     if (argc >= 6 && std::string(argv[1]) == "--encode-raw") {
         const std::string rawPath = argv[2];

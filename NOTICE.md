@@ -2,7 +2,7 @@
 
 HDR GainMap Exporter OFX
 Copyright (c) 2026 HDR GainMap Exporter Contributors
-Licensed under the MIT License (see `LICENSE`).
+Licensed under the GNU General Public License v3.0 or later (see `LICENSE`).
 
 ---
 
@@ -64,8 +64,9 @@ Contributors:
      `JpegR` during encoding, and reset it in `uhdr_reset_encoder(...)`.
 
 All other vendored components (`third_party/libultrahdr/third_party/image_io`,
-`modp_b64`, `third_party/openfx`, and `third_party/prebuilt/win64` static
-`libjpeg-turbo`) are included unmodified from their upstream releases.
+`modp_b64`, `third_party/exiv2`, `third_party/openfx`, and
+`third_party/prebuilt/win64` static `libjpeg-turbo`) are included unmodified
+from their upstream releases (with non-library test/doc directories pruned).
 
 ---
 

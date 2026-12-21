@@ -2,6 +2,7 @@
 
 #include "build_info.h"
 #include "color_pipeline.h"
+#include "exif_metadata.h"
 #include "file_dialog.h"
 #include "frame_cache.h"
 #include "i18n.h"
@@ -9,6 +10,7 @@
 #include "preview_overlay.h"
 #include "uhdr_exporter.h"
 
+#include "ofxImageEffectExt.h"
 #include "ofxsImageEffect.h"
 #include "ofxsMultiThread.h"
 
@@ -52,11 +54,20 @@ constexpr const char* kParamStatusSdr = "statusSdr";
 constexpr const char* kParamPreviewSdr = "previewSdr";
 constexpr const char* kParamPreviewDiffuseWhite = "previewDiffuseWhite";
 
+#if defined(HDRGM_LANG_ZH) && HDRGM_LANG_ZH
+constexpr bool kIsZhUi = true;
+#else
+constexpr bool kIsZhUi = false;
+#endif
+
 constexpr const char* kParamOutputFolder = "outputFolder";
 constexpr const char* kParamBrowseFolderBtn = "browseFolderBtn";
 constexpr const char* kParamOpenFolderBtn = "openFolderBtn";
+constexpr const char* kParamUseSourceFilename = "useSourceFilename";
 constexpr const char* kParamFilenamePrefix = "filenamePrefix";
 constexpr const char* kParamAppendTimestamp = "appendTimestamp";
+constexpr const char* kParamExifStatus = "exifStatus";
+constexpr const char* kParamPreserveExif = "preserveExif";
 constexpr const char* kParamAllowProxy = "allowProxyResolution";
 
 constexpr const char* kParamHdrInputSpace = "hdrInputSpace";
@@ -413,6 +424,10 @@ private:
     bool hasStatusDiff() const;
     void applyStatusSnapshot();
     void syncStatusUi(const std::string& overrideMsg = {});
+    std::string queryHostSourceFilePath() const;
+    std::string resolveEffectiveSourcePath() const;
+    hdrgm::SourceExifInfo getCachedSourceExif(const std::string& path) const;
+    std::string resolveEffectivePrefix(const std::string& fallbackPrefix) const;
     static void refreshAllLiveInstancesOnMainThread();
     static void postStatusRefreshToMainThread();
     hdrgm::ExportConfig readExportConfig(double time) const;
@@ -442,8 +457,11 @@ private:
     OFX::DoubleParam* m_PreviewDiffuseWhite = nullptr;
 
     OFX::StringParam* m_OutputFolder = nullptr;
+    OFX::BooleanParam* m_UseSourceFilename = nullptr;
     OFX::StringParam* m_FilenamePrefix = nullptr;
     OFX::BooleanParam* m_AppendTimestamp = nullptr;
+    OFX::StringParam* m_ExifStatus = nullptr;
+    OFX::BooleanParam* m_PreserveExif = nullptr;
     OFX::BooleanParam* m_AllowProxy = nullptr;
 
     OFX::ChoiceParam* m_HdrInputSpace = nullptr;
@@ -467,6 +485,12 @@ private:
     std::mutex m_RequestMutex;
     PendingRequest m_Pending;
     std::atomic<int> m_LastObservedClipMask{-1};
+
+    mutable std::mutex m_ExifCacheMutex;
+    mutable bool m_ExifCacheInitialized = false;
+    mutable std::string m_CachedExifPath;
+    mutable hdrgm::SourceExifInfo m_CachedExifInfo;
+    std::string m_LastRenderSourcePath;
 
     std::shared_ptr<LifeGuard> m_LifeGuard = std::make_shared<LifeGuard>();
 };
@@ -493,8 +517,11 @@ GainMapExporterPlugin::GainMapExporterPlugin(OfxImageEffectHandle handle)
     m_PreviewDiffuseWhite = fetchDoubleParam(kParamPreviewDiffuseWhite);
 
     m_OutputFolder = fetchStringParam(kParamOutputFolder);
+    m_UseSourceFilename = fetchBooleanParam(kParamUseSourceFilename);
     m_FilenamePrefix = fetchStringParam(kParamFilenamePrefix);
     m_AppendTimestamp = fetchBooleanParam(kParamAppendTimestamp);
+    m_ExifStatus = fetchStringParam(kParamExifStatus);
+    m_PreserveExif = fetchBooleanParam(kParamPreserveExif);
     m_AllowProxy = fetchBooleanParam(kParamAllowProxy);
 
     m_HdrInputSpace = fetchChoiceParam(kParamHdrInputSpace);
@@ -610,6 +637,12 @@ bool GainMapExporterPlugin::hasUiParamDiff() const {
     const bool sdrClipConnected = (m_SdrClip && m_SdrClip->isConnected());
     const bool previewAllowed = isPreviewAllowed(mode);
 
+    const std::string srcPath = resolveEffectiveSourcePath();
+    const bool hasSourceFilename = !hdrgm::extractFilenameStemUtf8(srcPath).empty();
+    const bool useSourceNameActive =
+        hasSourceFilename && m_UseSourceFilename && m_UseSourceFilename->getValue();
+    const hdrgm::SourceExifInfo exifInfo = getCachedSourceExif(srcPath);
+
     const auto hdrSpace = static_cast<hdrgm::HdrInputSpace>(getChoiceValue(m_HdrInputSpace));
     const auto toneMap = static_cast<hdrgm::ToneMapAlgorithm>(getChoiceValue(m_ToneMap));
     const bool monoGainmap = m_MonoGainmap->getValue();
@@ -626,6 +659,9 @@ bool GainMapExporterPlugin::hasUiParamDiff() const {
            enabledDiffers(m_CaptureHdrBtn, isManual) ||
            enabledDiffers(m_CaptureSdrBtn, isManual) ||
            enabledDiffers(m_AutoExportOnSdr, isManual && !sdrClipConnected) ||
+           enabledDiffers(m_UseSourceFilename, hasSourceFilename) ||
+           enabledDiffers(m_FilenamePrefix, !useSourceNameActive) ||
+           enabledDiffers(m_PreserveExif, exifInfo.available) ||
            enabledDiffers(m_SdrInputSpace, isManual) ||
            enabledDiffers(m_GamutMapping, hdrSpace == hdrgm::HdrInputSpace::BT2020_PQ) ||
            enabledDiffers(m_ToneMap, isAutoSdr) ||
@@ -643,6 +679,12 @@ void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
     const bool isManual = !isAutoSdr;
     const bool sdrClipConnected = (m_SdrClip && m_SdrClip->isConnected());
     const bool previewAllowed = isPreviewAllowed(mode);
+
+    const std::string srcPath = resolveEffectiveSourcePath();
+    const bool hasSourceFilename = !hdrgm::extractFilenameStemUtf8(srcPath).empty();
+    const bool useSourceNameActive =
+        hasSourceFilename && m_UseSourceFilename && m_UseSourceFilename->getValue();
+    const hdrgm::SourceExifInfo exifInfo = getCachedSourceExif(srcPath);
 
     const auto hdrSpace = static_cast<hdrgm::HdrInputSpace>(getChoiceValue(m_HdrInputSpace));
     const auto toneMap = static_cast<hdrgm::ToneMapAlgorithm>(getChoiceValue(m_ToneMap));
@@ -662,6 +704,11 @@ void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
     setEnabledIfChanged(m_AutoExportOnSdr, isManual && !sdrClipConnected);
     setEnabledIfChanged(m_SdrInputSpace, isManual);
 
+    // Source filename & EXIF controls: automatically disabled when unavailable
+    setEnabledIfChanged(m_UseSourceFilename, hasSourceFilename);
+    setEnabledIfChanged(m_FilenamePrefix, !useSourceNameActive);
+    setEnabledIfChanged(m_PreserveExif, exifInfo.available);
+
     // Gamut mapping only applies to BT.2020 PQ -> Display P3 PQ
     setEnabledIfChanged(m_GamutMapping, hdrSpace == hdrgm::HdrInputSpace::BT2020_PQ);
 
@@ -677,6 +724,7 @@ void GainMapExporterPlugin::updateParamVisibilityAndEnabled() {
 
 bool GainMapExporterPlugin::hasStatusDiff() const {
     const hdrgm::StatusSnapshot snap = hdrgm::FrameCache::instance().getStatusSnapshot();
+    const hdrgm::SourceExifInfo exifInfo = getCachedSourceExif(resolveEffectiveSourcePath());
     auto differs = [](OFX::StringParam* param, const std::string& expected) {
         if (!param) return false;
         std::string current;
@@ -686,15 +734,18 @@ bool GainMapExporterPlugin::hasStatusDiff() const {
     return differs(m_StatusState, snap.state) ||
            differs(m_StatusFile, snap.lastFile) ||
            differs(m_StatusHdr, snap.hdrSlot) ||
-           differs(m_StatusSdr, snap.sdrSlot);
+           differs(m_StatusSdr, snap.sdrSlot) ||
+           differs(m_ExifStatus, exifInfo.statusSummary);
 }
 
 void GainMapExporterPlugin::applyStatusSnapshot() {
     const hdrgm::StatusSnapshot snap = hdrgm::FrameCache::instance().getStatusSnapshot();
+    const hdrgm::SourceExifInfo exifInfo = getCachedSourceExif(resolveEffectiveSourcePath());
     setStringIfChanged(m_StatusState, snap.state);
     setStringIfChanged(m_StatusFile, snap.lastFile);
     setStringIfChanged(m_StatusHdr, snap.hdrSlot);
     setStringIfChanged(m_StatusSdr, snap.sdrSlot);
+    setStringIfChanged(m_ExifStatus, exifInfo.statusSummary);
 }
 
 void GainMapExporterPlugin::refreshStatusFromMainThread() {
@@ -715,6 +766,59 @@ void GainMapExporterPlugin::refreshStatusFromMainThread() {
     } catch (...) {
         // Never allow host parameter exceptions to escape the GUI message loop.
     }
+}
+
+std::string GainMapExporterPlugin::queryHostSourceFilePath() const {
+    std::string path = getPropertySet().propGetString(kOfxImageEffectPropSrcFilePath, 0, false);
+    if (!path.empty()) {
+        return path;
+    }
+    std::lock_guard<std::mutex> lock(m_ExifCacheMutex);
+    return m_LastRenderSourcePath;
+}
+
+std::string GainMapExporterPlugin::resolveEffectiveSourcePath() const {
+    std::string path = queryHostSourceFilePath();
+    if (!path.empty()) {
+        return path;
+    }
+    const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
+    const bool sdrClipConnected = (m_SdrClip && m_SdrClip->isConnected());
+    if (mode == CaptureMode::ManualHdrAndSdr && !sdrClipConnected) {
+        if (auto hdrSlot = hdrgm::FrameCache::instance().getHdr()) {
+            if (!hdrSlot->sourceFilePath.empty()) {
+                return hdrSlot->sourceFilePath;
+            }
+        }
+    }
+    return {};
+}
+
+hdrgm::SourceExifInfo GainMapExporterPlugin::getCachedSourceExif(const std::string& path) const {
+    {
+        std::lock_guard<std::mutex> lock(m_ExifCacheMutex);
+        if (m_ExifCacheInitialized && m_CachedExifPath == path) {
+            return m_CachedExifInfo;
+        }
+    }
+    hdrgm::SourceExifInfo info = hdrgm::inspectSourceExif(path, kIsZhUi);
+    {
+        std::lock_guard<std::mutex> lock(m_ExifCacheMutex);
+        m_CachedExifPath = path;
+        m_CachedExifInfo = info;
+        m_ExifCacheInitialized = true;
+    }
+    return info;
+}
+
+std::string GainMapExporterPlugin::resolveEffectivePrefix(const std::string& fallbackPrefix) const {
+    if (m_UseSourceFilename && m_UseSourceFilename->getValue()) {
+        const std::string stem = hdrgm::extractFilenameStemUtf8(resolveEffectiveSourcePath());
+        if (!stem.empty()) {
+            return stem;
+        }
+    }
+    return fallbackPrefix;
 }
 
 void GainMapExporterPlugin::syncStatusUi(const std::string& overrideMsg) {
@@ -768,6 +872,15 @@ hdrgm::ExportConfig GainMapExporterPlugin::readExportConfig(double time) const {
     cfg.gainmapScale = m_GainmapScale->getValueAtTime(time);
     cfg.gainmapGamma = static_cast<float>(m_GainmapGamma->getValueAtTime(time));
     cfg.forceRgbMetadata = m_ForceRgbMeta->getValueAtTime(time);
+
+    if (m_PreserveExif && m_PreserveExif->getValueAtTime(time)) {
+        const std::string srcPath = resolveEffectiveSourcePath();
+        const hdrgm::SourceExifInfo exifInfo = getCachedSourceExif(srcPath);
+        if (exifInfo.available) {
+            cfg.preserveExif = true;
+            cfg.exifSourcePath = srcPath;
+        }
+    }
     return cfg;
 }
 
@@ -809,7 +922,8 @@ void GainMapExporterPlugin::runExportSync(
         std::ostringstream oss;
         oss << hdrgm::i18n::kStatusSavedPrefix << w << "x" << h << " ("
             << std::fixed << std::setprecision(1) << (static_cast<double>(res.outputBytes) / 1024.0)
-            << " KB, " << std::setprecision(0) << res.elapsedMs << " ms)";
+            << " KB, " << std::setprecision(0) << res.elapsedMs << " ms"
+            << (res.exifWritten ? hdrgm::i18n::kStatusExifSuffix : "") << ")";
         hdrgm::FrameCache::instance().setLastStatus(oss.str());
     } else {
         hdrgm::FrameCache::instance().setLastStatus(std::string(hdrgm::i18n::kStatusErrorPrefix) + res.errorMessage);
@@ -847,6 +961,21 @@ bool GainMapExporterPlugin::isIdentity(
 
 void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
     checkClipConnectionChange();
+    {
+        const std::string renderPath =
+            getPropertySet().propGetString(kOfxImageEffectPropSrcFilePath, 0, false);
+        bool pathChanged = false;
+        {
+            std::lock_guard<std::mutex> lock(m_ExifCacheMutex);
+            if (!renderPath.empty() && renderPath != m_LastRenderSourcePath) {
+                m_LastRenderSourcePath = renderPath;
+                pathChanged = true;
+            }
+        }
+        if (pathChanged) {
+            postStatusRefreshToMainThread();
+        }
+    }
     if (m_DstClip->getPixelDepth() != OFX::eBitDepthFloat ||
         m_DstClip->getPixelComponents() != OFX::ePixelComponentRGBA) {
         OFX::throwSuiteStatusException(kOfxStatErrUnsupported);
@@ -943,6 +1072,7 @@ void GainMapExporterPlugin::render(const OFX::RenderArguments& args) {
 
     switch (req.op) {
         case PendingOp::CaptureHdr: {
+            primaryFrame->sourceFilePath = queryHostSourceFilePath();
             hdrgm::FrameCache::instance().setHdr(primaryFrame);
             std::ostringstream oss;
             oss << hdrgm::i18n::kStatusCapturedHdrPrefix << primaryFrame->width << "x" << primaryFrame->height << ")";
@@ -1025,6 +1155,7 @@ void GainMapExporterPlugin::changedParam(
     hdrgm::ensureMainThreadDispatcher();
 
     if (paramName == kParamTriggerNonce ||
+        paramName == kParamPreserveExif ||
         paramName == kParamAboutVersion ||
         paramName == kParamAboutBuild ||
         paramName == kParamAboutGitCommit ||
@@ -1035,7 +1166,8 @@ void GainMapExporterPlugin::changedParam(
     }
 
     if (paramName == kParamStatusState || paramName == kParamStatusFile ||
-        paramName == kParamStatusHdr || paramName == kParamStatusSdr) {
+        paramName == kParamStatusHdr || paramName == kParamStatusSdr ||
+        paramName == kParamExifStatus) {
         if (args.reason == OFX::eChangeUserEdit) {
             applyStatusSnapshot();
             postStatusRefreshToMainThread();
@@ -1043,7 +1175,7 @@ void GainMapExporterPlugin::changedParam(
         return;
     }
 
-    if (paramName == kParamPreviewSdr) {
+    if (paramName == kParamUseSourceFilename || paramName == kParamPreviewSdr) {
         updateParamVisibilityAndEnabled();
         return;
     }
@@ -1123,6 +1255,7 @@ void GainMapExporterPlugin::changedParam(
 
     if (paramName == kParamClearCacheBtn) {
         hdrgm::FrameCache::instance().clear();
+        updateParamVisibilityAndEnabled();
         syncStatusUi();
         return;
     }
@@ -1131,6 +1264,7 @@ void GainMapExporterPlugin::changedParam(
     std::string prefix;
     m_OutputFolder->getValue(outFolder);
     m_FilenamePrefix->getValue(prefix);
+    const std::string effectivePrefix = resolveEffectivePrefix(prefix);
     const bool appendTs = m_AppendTimestamp->getValue();
     const bool allowProxy = m_AllowProxy->getValue();
 
@@ -1150,7 +1284,7 @@ void GainMapExporterPlugin::changedParam(
         req.autoExportAfterSdr = m_AutoExportOnSdr->getValue();
         if (req.autoExportAfterSdr) {
             req.exportCfg = readExportConfig(args.time);
-            req.outputPath = buildOutputFilePath(outFolder, prefix, appendTs, args.time);
+            req.outputPath = buildOutputFilePath(outFolder, effectivePrefix, appendTs, args.time);
             hdrgm::FrameCache::instance().setLastFile(basenameFromPath(req.outputPath));
             syncStatusUi(hdrgm::i18n::kStatusCapturingSdrAndExport);
         } else {
@@ -1163,7 +1297,7 @@ void GainMapExporterPlugin::changedParam(
     if (paramName == kParamExportBtn) {
         const auto mode = static_cast<CaptureMode>(getChoiceValue(m_Mode));
         const hdrgm::ExportConfig cfg = readExportConfig(args.time);
-        const std::string outputPath = buildOutputFilePath(outFolder, prefix, appendTs, args.time);
+        const std::string outputPath = buildOutputFilePath(outFolder, effectivePrefix, appendTs, args.time);
 
         if (mode == CaptureMode::HdrOnlyAutoSdr) {
             PendingRequest req;
@@ -1451,6 +1585,19 @@ void GainMapExporterPluginFactory::describeInContext(
         page->addChild(*p);
     }
     {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamUseSourceFilename);
+        p->setLabels(
+            hdrgm::i18n::kLabelUseSourceFilename,
+            hdrgm::i18n::kShortUseSourceFilename,
+            hdrgm::i18n::kLabelUseSourceFilename);
+        p->setHint(hdrgm::i18n::kHintUseSourceFilename);
+        p->setDefault(false);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
         StringParamDescriptor* p = desc.defineStringParam(kParamFilenamePrefix);
         p->setLabels(hdrgm::i18n::kLabelFilenamePrefix, hdrgm::i18n::kShortFilenamePrefix, hdrgm::i18n::kLabelFilenamePrefix);
         p->setHint(hdrgm::i18n::kHintFilenamePrefix);
@@ -1465,6 +1612,35 @@ void GainMapExporterPluginFactory::describeInContext(
         BooleanParamDescriptor* p = desc.defineBooleanParam(kParamAppendTimestamp);
         p->setLabels(hdrgm::i18n::kLabelAppendTimestamp, hdrgm::i18n::kShortAppendTimestamp, hdrgm::i18n::kLabelAppendTimestamp);
         p->setHint(hdrgm::i18n::kHintAppendTimestamp);
+        p->setDefault(true);
+        p->setAnimates(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        StringParamDescriptor* p = desc.defineStringParam(kParamExifStatus);
+        p->setLabels(
+            hdrgm::i18n::kLabelExifStatus,
+            hdrgm::i18n::kShortExifStatus,
+            hdrgm::i18n::kLabelExifStatus);
+        p->setHint(hdrgm::i18n::kHintExifStatus);
+        p->setStringType(eStringTypeLabel);
+        p->setDefault(hdrgm::i18n::kDefaultExifStatus);
+        p->setAnimates(false);
+        p->setIsPersistant(false);
+        p->setCanUndo(false);
+        p->setEvaluateOnChange(false);
+        p->setParent(*outputGroup);
+        page->addChild(*p);
+    }
+    {
+        BooleanParamDescriptor* p = desc.defineBooleanParam(kParamPreserveExif);
+        p->setLabels(
+            hdrgm::i18n::kLabelPreserveExif,
+            hdrgm::i18n::kShortPreserveExif,
+            hdrgm::i18n::kLabelPreserveExif);
+        p->setHint(hdrgm::i18n::kHintPreserveExif);
         p->setDefault(true);
         p->setAnimates(false);
         p->setEvaluateOnChange(false);

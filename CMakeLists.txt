@@ -134,6 +134,34 @@ set_target_properties(uhdr_static PROPERTIES
 )
 
 # -----------------------------------------------------------------------------
+# Vendored Exiv2 (static library, zero external deps: BMFF/CR3/HEIC/RAW/JPEG/TIFF)
+# -----------------------------------------------------------------------------
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_BMFF ON CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_BROTLI OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_XMP OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_PNG OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_NLS OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_LENSDATA ON CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_DYNAMIC_RUNTIME ON CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_WEBREADY OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_CURL OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_VIDEO OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_INIH OFF CACHE BOOL "" FORCE)
+set(EXIV2_ENABLE_FILESYSTEM_ACCESS ON CACHE BOOL "" FORCE)
+set(EXIV2_BUILD_SAMPLES OFF CACHE BOOL "" FORCE)
+set(EXIV2_BUILD_EXIV2_COMMAND OFF CACHE BOOL "" FORCE)
+set(EXIV2_BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(EXIV2_BUILD_FUZZ_TESTS OFF CACHE BOOL "" FORCE)
+set(EXIV2_BUILD_DOC OFF CACHE BOOL "" FORCE)
+
+add_subdirectory(third_party/exiv2 EXCLUDE_FROM_ALL)
+set_target_properties(exiv2lib exiv2lib_int PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN YES
+)
+
+# -----------------------------------------------------------------------------
 # Vendored OpenFX 1.4 Support C++ Library
 # -----------------------------------------------------------------------------
 set(OFX_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openfx")
@@ -213,13 +241,18 @@ set_target_properties(hdrgm_build_info PROPERTIES
 add_library(hdrgm_core STATIC
     src/color_pipeline.h
     src/color_pipeline.cpp
+    src/exif_metadata.h
+    src/exif_metadata.cpp
     src/preview_overlay.h
     src/preview_overlay.cpp
     src/uhdr_exporter.h
     src/uhdr_exporter.cpp
 )
-target_include_directories(hdrgm_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(hdrgm_core PUBLIC hdrgm_build_info uhdr_static Threads::Threads)
+target_include_directories(hdrgm_core
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    PRIVATE "${CMAKE_BINARY_DIR}"
+)
+target_link_libraries(hdrgm_core PUBLIC hdrgm_build_info uhdr_static Threads::Threads PRIVATE Exiv2::exiv2lib)
 if(MSVC)
     target_compile_definitions(hdrgm_core PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
     target_compile_options(hdrgm_core PRIVATE /utf-8)

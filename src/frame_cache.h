@@ -14,7 +14,8 @@ struct CapturedFrame {
     int width = 0;
     int height = 0;
     double time = 0.0;
-    std::vector<float> rgb;  // Top-down interleaved RGB float32, size = width * height * 3
+    std::string sourceFilePath;  // Optional UTF-8 source media path probed at capture time
+    std::vector<float> rgb;      // Top-down interleaved RGB float32, size = width * height * 3
 
     bool valid() const {
         return width > 0 && height > 0 &&
